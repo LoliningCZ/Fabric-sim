@@ -99,7 +99,7 @@ export function step(cloth, state) {
   const fixed = p => p.held || p.pin;
 
   const maxMove = cloth.gap * 0.6; // nothing may jump through a layer in one step
-  const thickness = cloth.gap * 0.55;
+  const thickness = cloth.gap * 0.45;
   // the search is the slow part, so its result is reused for one more step
   if (!cloth.age || cloth.searched !== cloth.tris) {
     cloth.contacts = findContacts(cloth, thickness + maxMove * 4);
@@ -167,7 +167,7 @@ export function step(cloth, state) {
       p.x += dx * c * wp; p.y += dy * c * wp; p.z += dz * c * wp;
       q.x -= dx * c * wq; q.y -= dy * c * wq; q.z -= dz * c * wq;
     }
-    if (n % 2) resolveContacts(contacts, thickness, FLOOR);
+    if (n % 4 === 1) resolveContacts(contacts, thickness, FLOOR);
     for (const p of points) {
       if (p.y > FLOOR) { p.y = FLOOR; p.px += (p.x - p.px) * 0.5; p.pz += (p.z - p.pz) * 0.5; }
     }
@@ -187,8 +187,19 @@ export function step(cloth, state) {
     }
   }
   selfCollide(points, cloth.gap);
-  for (let n = 0; n < 3; n++) resolveContacts(contacts, thickness, FLOOR);
-  for (const p of points) if (p.y > FLOOR) p.y = FLOOR;
+  for (let n = 0; n < 1; n++) resolveContacts(contacts, thickness, FLOOR);
+  // Final speed limit, applied after all corrections. Without it, constraints and
+  // collisions can feed each other until a tight fold blows up into a ball.
+  for (const p of points) {
+    if (p.y > FLOOR) p.y = FLOOR;
+    if (fixed(p)) continue;
+    const dx = p.x - p.px, dy = p.y - p.py, dz = p.z - p.pz;
+    const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (d > maxMove) {
+      const k = maxMove / d;
+      p.x = p.px + dx * k; p.y = p.py + dy * k; p.z = p.pz + dz * k;
+    }
+  }
 }
 
 // Cut every thread that a swipe across the screen passes over, front layer only.

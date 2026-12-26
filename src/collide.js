@@ -14,7 +14,7 @@ export function findContacts({ points, tris, gap }, range) {
   }
   const contacts = [];
   const reach = (range + gap) ** 2;
-  const far = (p, v) => Math.abs(p.u - v.u) > gap * 2.5 || Math.abs(p.v - v.v) > gap * 2.5;
+  const far = (p, v) => Math.abs(p.u - v.u) > gap * 5 || Math.abs(p.v - v.v) > gap * 5;
   for (const p of points) {
     const x = Math.floor(p.x / size), y = Math.floor(p.y / size), z = Math.floor(p.z / size);
     for (let i = x - 1; i <= x + 1; i++) for (let j = y - 1; j <= y + 1; j++) for (let k = z - 1; k <= z + 1; k++) {
@@ -53,7 +53,9 @@ export function resolveContacts(contacts, thickness, floor) {
   for (const { p, a, b, c, side } of contacts) {
     const m = measure(p, a, b, c);
     if (!m || m.d * side >= thickness) continue;
-    const push = (thickness - m.d * side) * side;
+    // already far through: let it be, rather than yanking it back violently
+    if (m.d * side < -thickness * 3) continue;
+    const push = Math.min(thickness - m.d * side, thickness) * side * 0.3;
     const r = 1 - m.s - m.t;
     // held, pinned and floor-resting points cannot give way
     const w = (v, dir) => v.held || v.pin || (v.y >= floor - 0.1 && m.ny * dir > 0) ? 0 : 1;
@@ -63,7 +65,8 @@ export function resolveContacts(contacts, thickness, floor) {
     const move = (v, k) => {
       const x = m.nx * k, y = m.ny * k, z = m.nz * k;
       v.x += x; v.y += y; v.z += z;
-      v.px += x * 0.8; v.py += y * 0.8; v.pz += z * 0.8; // don't bounce
+      v.px += x; v.py += y; v.pz += z;
+      v.px += (v.x - v.px) * 0.3; v.py += (v.y - v.py) * 0.3; v.pz += (v.z - v.pz) * 0.3;
     };
     if (wp) move(p, push / total);
     if (wa) move(a, -push * r / total);

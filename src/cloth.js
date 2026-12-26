@@ -112,7 +112,7 @@ export function step(cloth, state) {
     // a held point travels toward the finger at a limited speed
     if (p.held && p.target) {
       const dx = p.target.x - p.x, dy = p.target.y - p.y, dz = p.target.z - p.z;
-      const k = Math.min(1, maxMove / (Math.hypot(dx, dy, dz) || 1));
+      const k = Math.min(1, maxMove * 4 / (Math.hypot(dx, dy, dz) || 1));
       p.x += dx * k; p.y += dy * k; p.z += dz * k;
     } else p.target = null;
     if (fixed(p)) { p.px = p.x; p.py = p.y; p.pz = p.z; continue; }
@@ -188,6 +188,7 @@ export function step(cloth, state) {
   }
   selfCollide(points, cloth.gap);
   for (let n = 0; n < 1; n++) resolveContacts(contacts, thickness, FLOOR);
+  const limitSpeed = maxMove * (points.some(p => p.held) ? 3 : 1);
   // Final speed limit, applied after all corrections. Without it, constraints and
   // collisions can feed each other until a tight fold blows up into a ball.
   for (const p of points) {
@@ -195,8 +196,8 @@ export function step(cloth, state) {
     if (fixed(p)) continue;
     const dx = p.x - p.px, dy = p.y - p.py, dz = p.z - p.pz;
     const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    if (d > maxMove) {
-      const k = maxMove / d;
+    if (d > limitSpeed) {
+      const k = limitSpeed / d;
       p.x = p.px + dx * k; p.y = p.py + dy * k; p.z = p.pz + dz * k;
     }
   }
@@ -213,13 +214,38 @@ export function scratch(cloth, from, to) {
   const front = Math.min(...hit.filter(l => l.type === 'thread').map(l => (l.p.d + l.q.d) / 2));
   const gone = new Set(hit.filter(l => (l.p.d + l.q.d) / 2 < front + 25));
   if (!gone.size) return;
-  for (const { p, q } of gone) { p.n.delete(q); q.n.delete(p); }
+  for (const { p, q } of gone) { p.n.delete(q); q.n.delete(p); p.torn = q.torn = true; }
   cloth.links = cloth.links.filter(l => !gone.has(l));
   const joined = (x, y) => x.n.has(y);
   cloth.tris = cloth.tris.filter(([x, y, z]) => joined(x, y) && joined(y, z) && joined(x, z));
   cloth.edge = cloth.edge.filter(([x, y]) => joined(x, y));
   cloth.torn = true;
   cloth.reach.clear();
+}
+
+// Round off the jagged edge a tear leaves behind. Call once, after the swipe.
+export function softenTears(cloth) {
+  const uses = new Map(); // edges belonging to only one triangle are the outline
+  for (const tri of cloth.tris) for (let i = 0; i < 3; i++) {
+    const p = tri[i], q = tri[(i + 1) % 3];
+    if (uses.get(q)?.delete(p)) continue;
+    if (!uses.has(p)) uses.set(p, new Set());
+    uses.get(p).add(q);
+  }
+  const next = new Map(), edge = [];
+  const add = (p, q) => { if (!next.has(p)) next.set(p, []); next.get(p).push(q); };
+  for (const [p, row] of uses) for (const q of row) { edge.push([p, q]); add(p, q); add(q, p); }
+  cloth.edge = edge;
+
+  const border = p => p.u < 0.01 || p.v < 0.01 || p.u > SIZE - 0.01 || p.v > SIZE - 0.01;
+  const jagged = [...next].filter(([p, n]) => p.torn && n.length === 2 && !border(p) && !p.pin && !p.held);
+  const keys = ['u', 'v', 'x', 'y', 'z', 'px', 'py', 'pz'];
+  for (let pass = 0; pass < 4; pass++) {
+    const moves = jagged.map(([p, [a, b]]) => keys.map(k => p[k] + ((a[k] + b[k]) / 2 - p[k]) * 0.5));
+    jagged.forEach(([p], i) => keys.forEach((k, j) => { p[k] = moves[i][j]; }));
+  }
+  for (const p of cloth.points) p.torn = false;
+  for (const l of cloth.links) l.len = Math.hypot(l.p.u - l.q.u, l.p.v - l.q.v);
 }
 
 // Move a held point toward the finger, but no further than the fabric allows

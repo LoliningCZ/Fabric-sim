@@ -90,6 +90,7 @@ function distance(cloth, a, p) {
 }
 
 export function step(cloth, state) {
+  checkOverpull(cloth, state);
   const { points, links } = cloth;
   const { gravity, elasticity, stiffness } = state;
   const bend = 0.005 + stiffness * stiffness * 0.8;
@@ -214,7 +215,8 @@ export function scratch(cloth, from, to) {
   const front = Math.min(...hit.filter(l => l.type === 'thread').map(l => (l.p.d + l.q.d) / 2));
   const gone = new Set(hit.filter(l => (l.p.d + l.q.d) / 2 < front + 25));
   if (!gone.size) return;
-  for (const { p, q } of gone) { p.n.delete(q); q.n.delete(p); p.torn = q.torn = true; }
+  for (const { p, q } of gone) { p.n.delete(q); q.n.delete(p); p.torn = q.torn = true; p.smoothed = q.smoothed = 0; }
+  cloth.softening = true;
   cloth.links = cloth.links.filter(l => !gone.has(l));
   const joined = (x, y) => x.n.has(y);
   cloth.tris = cloth.tris.filter(([x, y, z]) => joined(x, y) && joined(y, z) && joined(x, z));
@@ -223,7 +225,56 @@ export function scratch(cloth, from, to) {
   cloth.reach.clear();
 }
 
-// Round off the jagged edge a tear leaves behind. Call once, after the swipe.
+// Rip a short slit where the fabric is tightest, across the direction it is stretched
+function ripTensest(cloth) {
+  // stay clear of the grip itself, or only a crumb would come away in your fingers
+  const near = (f, p) => Math.hypot(f.u - p.u, f.v - p.v) < cloth.gap * (f.held ? 9 : 5);
+  const fixed = cloth.points.filter(p => p.held || p.pin);
+  let worst = null, most = 1.005; // only threads that are actually stretched
+  for (const l of cloth.links) {
+    if (l.type !== 'thread' || l.len < cloth.gap * 0.5) continue;
+    const ratio = Math.hypot(l.p.x - l.q.x, l.p.y - l.q.y, l.p.z - l.q.z) / l.len;
+    if (ratio > most && !fixed.some(f => near(f, l.p))) { most = ratio; worst = l; }
+  }
+  if (!worst) return;
+  const du = (worst.q.u - worst.p.u) / worst.len, dv = (worst.q.v - worst.p.v) / worst.len;
+  const mu = (worst.p.u + worst.q.u) / 2, mv = (worst.p.v + worst.q.v) / 2, half = cloth.gap * 3.3;
+  const a = { u: mu + dv * half, v: mv - du * half }, b = { u: mu - dv * half, v: mv + du * half };
+  const turn = (p, q, r) => (q.u - p.u) * (r.v - p.v) - (q.v - p.v) * (r.u - p.u);
+  cloth.links = cloth.links.filter(l => {
+    const { p, q } = l;
+    if (l !== worst && !(turn(a, b, p) * turn(a, b, q) <= 0 && turn(p, q, a) * turn(p, q, b) < 0)) return true;
+    p.n.delete(q); q.n.delete(p);
+    p.torn = q.torn = true; p.smoothed = q.smoothed = 0;
+    return false;
+  });
+  const joined = (x, y) => x.n.has(y);
+  cloth.tris = cloth.tris.filter(([x, y, z]) => joined(x, y) && joined(y, z) && joined(x, z));
+  cloth.edge = cloth.edge.filter(([x, y]) => joined(x, y));
+  cloth.torn = cloth.softening = true;
+  cloth.reach.clear();
+}
+
+// Dragging past the stretch limit: more tearing means less extra distance is needed
+function checkOverpull(cloth, state) {
+  if (cloth.wait > 0) cloth.wait--;
+  for (const p of cloth.points) {
+    if (!p.held) { p.want = p.rippedAt = null; continue; }
+    if (!p.want) continue;
+    reachToward(cloth, p, state);
+    const needed = 15 + (1 - state.tearing) * 200;
+    const arrived = Math.hypot(p.x - p.target.x, p.y - p.target.y, p.z - p.target.z) < cloth.gap * 2;
+    const moved = !p.rippedAt || Math.hypot(p.want.x - p.rippedAt.x, p.want.y - p.rippedAt.y, p.want.z - p.rippedAt.z) > 8;
+    if (state.tearing > 0 && arrived && moved && p.over > needed && !cloth.wait) {
+      ripTensest(cloth);
+      p.rippedAt = p.want;
+      cloth.wait = 5; // the rip spreads in stages, not all at once
+    }
+  }
+}
+
+// Round off the jagged edge a tear leaves behind. Called every frame while needed;
+// each torn vertex gets a fixed number of passes, so holes don't keep growing.
 export function softenTears(cloth) {
   const uses = new Map(); // edges belonging to only one triangle are the outline
   for (const tri of cloth.tris) for (let i = 0; i < 3; i++) {
@@ -238,18 +289,27 @@ export function softenTears(cloth) {
   cloth.edge = edge;
 
   const border = p => p.u < 0.01 || p.v < 0.01 || p.u > SIZE - 0.01 || p.v > SIZE - 0.01;
-  const jagged = [...next].filter(([p, n]) => p.torn && n.length === 2 && !border(p) && !p.pin && !p.held);
+  const jagged = [...next].filter(([p, n]) => p.torn && p.smoothed < 6 && n.length === 2 && !border(p) && !p.pin && !p.held);
   const keys = ['u', 'v', 'x', 'y', 'z', 'px', 'py', 'pz'];
-  for (let pass = 0; pass < 4; pass++) {
+  {
     const moves = jagged.map(([p, [a, b]]) => keys.map(k => p[k] + ((a[k] + b[k]) / 2 - p[k]) * 0.5));
     jagged.forEach(([p], i) => keys.forEach((k, j) => { p[k] = moves[i][j]; }));
   }
-  for (const p of cloth.points) p.torn = false;
+  for (const [p] of jagged) p.smoothed++;
+  cloth.softening = jagged.length > 0;
   for (const l of cloth.links) l.len = Math.hypot(l.p.u - l.q.u, l.p.v - l.q.v);
 }
 
 // Move a held point toward the finger, but no further than the fabric allows
 export function pull(cloth, p, want, state) {
+  p.want = want;
+  reachToward(cloth, p, state);
+}
+
+// Set the held point's target as close to the finger as the fabric allows,
+// and note how far beyond that the finger is
+function reachToward(cloth, p, state) {
+  const want = p.want;
   const limit = maxStretch(state);
   const anchors = cloth.points.filter(a => a !== p && (a.held || a.pin));
   const t = { ...want };
@@ -263,4 +323,5 @@ export function pull(cloth, p, want, state) {
     }
   }
   p.target = { x: t.x, y: Math.min(FLOOR, t.y), z: t.z };
+  p.over = Math.hypot(want.x - t.x, want.y - t.y, want.z - t.z);
 }

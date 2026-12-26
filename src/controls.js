@@ -1,4 +1,4 @@
-import { pull, scratch, softenTears } from './cloth.js';
+import { pull, scratch } from './cloth.js';
 import { cut } from './cut.js';
 import { setupWheel } from './wheel.js';
 
@@ -108,7 +108,6 @@ export function setupControls(canvas, view, state) {
   const release = e => {
     const g = fingers.get(e.pointerId);
     if (!g) return;
-    if (g.tear) softenTears(state.cloth);
     if (g.line && state.cutLine) {
       if (e.type === 'pointerup') {
         state.cloth.points.forEach(view.project);

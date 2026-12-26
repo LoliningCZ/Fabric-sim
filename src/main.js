@@ -1,5 +1,5 @@
 import './style.css';
-import { createCloth, step } from './cloth.js';
+import { createCloth, step, softenTears } from './cloth.js';
 import { createView } from './render.js';
 import { setupControls } from './controls.js';
 import { setupSettings } from './settings.js';
@@ -35,6 +35,7 @@ function loop(now) {
   owed = Math.min(owed + now - last, 34);
   last = now;
   while (owed >= 1000 / 60) { if (!state.paused) step(state.cloth, state); owed -= 1000 / 60; }
+  if (state.cloth.softening) softenTears(state.cloth); // round off fresh tears
   view.draw(state.cloth, state);
   requestAnimationFrame(loop);
 }

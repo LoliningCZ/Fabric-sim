@@ -23,7 +23,7 @@ export function addFabric(cloth, height = 2) {
   cloth.fabrics.push(f);
 
   // beside her if there is room, otherwise on top of what is already there
-  const spots = [[-250, 60], [250, 60], [0, 330]];
+  const spots = [[-195, 60], [195, 60], [0, 330]];
   const taken = ([x, z]) => points.some(p => p.n.size && Math.abs(p.x - x) < f.w / 2 && Math.abs(p.z - z) < f.h / 2);
   const free = spots.find(spot => !taken(spot));
   const [cx, cz] = free || spots[0];
@@ -168,6 +168,8 @@ function flatten(cloth, moving, resting) {
     movers: moving.reduce((n, f) => n + groups.get(f).points.length, 0),
     X: new Float64Array(count * 3), P: new Float64Array(count * 3),
     U: Float64Array.from(list, p => p.u), V: Float64Array.from(list, p => p.v),
+    S: new Float64Array(count * 3), // where each point started this step, known to be outside her
+    D: new Float64Array(count), linkAt: new Int32Array(count + 1), // distance to her skin
     W: new Uint8Array(count), still: new Uint8Array(count),
     ends: new Int32Array(links.length * 2), len: Float64Array.from(links, l => l.len),
     kind: Uint8Array.from(links, l => KIND[l.type]), owner: Uint16Array.from(links, l => moving.indexOf(l.p.f)),
@@ -175,9 +177,103 @@ function flatten(cloth, moving, resting) {
     tethers: null, tied: '',
   };
   links.forEach((l, i) => { flat.ends[i * 2] = l.p.i; flat.ends[i * 2 + 1] = l.q.i; });
+  // which threads each point is part of, one list after the other
+  const { ends, kind, linkAt } = flat;
+  for (let l = 0; l < links.length; l++) if (kind[l] < 2) { linkAt[ends[l * 2] + 1]++; linkAt[ends[l * 2 + 1] + 1]++; }
+  for (let i = 0; i < count; i++) linkAt[i + 1] += linkAt[i];
+  const fill = linkAt.slice();
+  flat.linksOf = new Int32Array(linkAt[count]);
+  for (let l = 0; l < links.length; l++) if (kind[l] < 2) { flat.linksOf[fill[ends[l * 2]]++] = l; flat.linksOf[fill[ends[l * 2 + 1]]++] = l; }
   cloth.flat = flat;
   cloth.margin = 0;
   return flat;
+}
+
+// Points around p that are still attached to it
+function nearby(p, radius) {
+  const found = new Set([p]);
+  for (const a of found) for (const b of a.n) if (Math.hypot(b.u - p.u, b.v - p.v) < radius) found.add(b);
+  return [...found].map(a => a.i);
+}
+
+// The last word on every step. It starts from a position in which no thread was inside
+// her, and allows each point only as much of its move as keeps it that way. The same goes
+// for threads that would stretch far beyond their limit, because a big enough gap between
+// two points is a hole that an arm fits through.
+const STOP = 1.4;   // a finger stops when the fabric around it is this tight
+const SAFE = 1;     // threads stay at least this far from her skin
+const HARD = 1.4;   // threads longer than this times what the elasticity allows are pulled short
+const BREAK = 2.2;  // and beyond this they may only get longer very slowly, so nothing locks up
+function refuse({ list, S, X, P, D, ends, len, kind, owner, movers, linksOf, linkAt }, body, limits, reachable, touchBody) {
+  const cut = new Uint8Array(movers); // how often a point's move has been halved
+  // the deepest place along a thread, now or at the start of the step
+  const deepest = (A, i, j, l) => {
+    const parts = Math.max(2, Math.ceil(l / 2));
+    let low = 99;
+    for (let s = 0; s <= parts; s++) {
+      const t = s / parts, r = 1 - t;
+      const d = body.distance(A[i] * r + A[j] * t, A[i + 1] * r + A[j + 1] * t, A[i + 2] * r + A[j + 2] * t);
+      if (d < low) low = d;
+    }
+    return low;
+  };
+  const length = (A, i, j) => Math.sqrt((A[i] - A[j]) ** 2 + (A[i + 1] - A[j + 1]) ** 2 + (A[i + 2] - A[j + 2]) ** 2);
+  const bad = l => {
+    const i = ends[l * 2], j = ends[l * 2 + 1], a = i * 3, b = j * 3;
+    const now = length(X, a, b), max = len[l] * limits[owner[l]] * BREAK;
+    if (now > max && now > length(S, a, b) * 1.02) return true;
+    // only look closer when an end is near enough for the middle to touch her
+    if (!body || Math.min(D[i], D[j]) - reachable > now / 2 + SAFE) return false;
+    const low = deepest(X, a, b, now);
+    return low < SAFE && low < deepest(S, a, b, length(S, a, b)) - 1e-6;
+  };
+  const shorten = i => {
+    if (cut[i] >= 4) return false;
+    const k = ++cut[i] >= 4 ? 0 : 0.5, n = i * 3;
+    let any = false;
+    for (let c = n; c < n + 3; c++) {
+      if (X[c] !== S[c]) any = true;
+      const speed = X[c] - P[c];
+      X[c] = k ? S[c] + (X[c] - S[c]) * k : S[c];
+      P[c] = X[c] - speed * k;
+    }
+    return any;
+  };
+  // Shorten overlong threads by moving both ends, a held one too: this is what makes a
+  // finger give way. Simply refusing the move here would freeze fabric in mid-air.
+  for (let round = 0, busy = true; round < 16 && busy; round++) {
+    busy = false;
+    for (let l = 0; l < len.length; l++) {
+      if (kind[l] > 1) continue;
+      const i = ends[l * 2], j = ends[l * 2 + 1], a = i * 3, b = j * 3, max = len[l] * limits[owner[l]] * HARD;
+      const now = length(X, a, b);
+      if (now <= max * 1.01) continue;
+      const wi = list[i].pin ? 0 : 1, wj = list[j].pin ? 0 : 1;
+      if (!(wi + wj)) continue;
+      busy = true;
+      const k = (now - max) / now / (wi + wj);
+      for (let c = 0; c < 3; c++) {
+        const d = (X[b + c] - X[a + c]) * k;
+        X[a + c] += d * wi; X[b + c] -= d * wj;
+      }
+    }
+  }
+  if (body) touchBody();
+  let queue = [];
+  const waiting = new Uint8Array(len.length);
+  for (let l = 0; l < len.length; l++) if (kind[l] < 2) { queue.push(l); waiting[l] = 1; }
+  for (let q = 0; q < queue.length; q++) {
+    const l = queue[q];
+    waiting[l] = 0;
+    if (!bad(l)) continue;
+    const i = ends[l * 2], j = ends[l * 2 + 1];
+    const a = shorten(i), b = shorten(j);
+    if (!a && !b) continue;
+    for (const p of [i, j]) for (let k = linkAt[p]; k < linkAt[p + 1]; k++) { // check their other threads again
+      const m = linksOf[k];
+      if (!waiting[m]) { waiting[m] = 1; queue.push(m); }
+    }
+  }
 }
 
 const GRIP = 1.2; // how well fabric holds on to her: higher slides less
@@ -194,7 +290,7 @@ export function step(cloth, state) {
   const skin = 1.2 + cloth.gap * 0.25; // fabric floats this far above her skin
   const resting = cloth.fabrics.filter(f => f.asleep && awake.some(a => overlap(a.box, f.box, maxMove * 6)));
   const flat = flatten(cloth, awake, resting);
-  const { list, movers, X, P, W, ends, len, kind, owner } = flat;
+  const { list, movers, X, P, S, D, W, ends, len, kind, owner } = flat;
 
   // 1. read positions, let everything move on and fall
   const pins = [], close = []; // close: points that may touch her during this step
@@ -202,11 +298,16 @@ export function step(cloth, state) {
   for (let i = 0; i < flat.count; i++) {
     const p = list[i], n = i * 3;
     flat.still[i] = p.f.asleep ? 1 : 0;
+    S[n] = p.x; S[n + 1] = p.y; S[n + 2] = p.z;
+    D[i] = body ? body.distance(p.x, p.y, p.z) : 99;
     // a held point travels toward the finger at a limited speed
     if (p.held && p.target) {
-      for (let k = 0; k < 4; k++) { // in small moves, so it cannot pass through an arm
+      // the tighter the fabric around it already is, the slower it goes, down to a stop
+      const slow = (tight, stop, over) => Math.max(0, Math.min(1, (stop - tight) / over));
+      const speed = maxMove * Math.min(slow(p.tight || 1, STOP, 0.2), slow(p.f.tight || 1, HARD * 1.15, 0.15));
+      for (let k = 0; k < 3; k++) { // in small moves, so it cannot pass through an arm
         const dx = p.target.x - p.x, dy = p.target.y - p.y, dz = p.target.z - p.z;
-        const r = Math.min(1, maxMove / (Math.hypot(dx, dy, dz) || 1));
+        const r = Math.min(1, speed / (Math.hypot(dx, dy, dz) || 1));
         p.x += dx * r; p.y += dy * r; p.z += dz * r;
         if (body) body.pushOut(p, skin);
       }
@@ -219,16 +320,40 @@ export function step(cloth, state) {
     const vy = (p.y - p.py) * 0.98 + (gravity ? 0.3 : 0);
     const k = Math.min(1, maxMove / (Math.sqrt(vx * vx + vy * vy + vz * vz) || 1));
     X[n] += vx * k; X[n + 1] += vy * k; X[n + 2] += vz * k;
-    if (body && body.distance(X[n], X[n + 1], X[n + 2]) < skin + maxMove * 4) close.push(i);
+    if (D[i] < skin + maxMove * 5) close.push(i);
   }
   const pushed = new Float64Array(close.length);
+  const farthest = maxMove * (holding ? 3 : 1);
   const touchBody = () => {
     for (let c = 0; c < close.length; c++) {
       const n = close[c] * 3;
+      // near her nothing may jump, or it would come out on the other side of an arm
+      const mx = X[n] - S[n], my = X[n + 1] - S[n + 1], mz = X[n + 2] - S[n + 2];
+      const m = Math.sqrt(mx * mx + my * my + mz * mz);
+      if (m > farthest) { const k = farthest / m; X[n] = S[n] + mx * k; X[n + 1] = S[n + 1] + my * k; X[n + 2] = S[n + 2] + mz * k; }
       const d = skin - body.distance(X[n], X[n + 1], X[n + 2]);
       if (d <= 0) continue;
       X[n] += body.g.x * d; X[n + 1] += body.g.y * d; X[n + 2] += body.g.z * d;
       pushed[c] += d;
+    }
+  };
+  // threads that lie on her push back along their whole length, not only at the ends
+  const lying = [];
+  if (body) for (let l = 0; l < len.length; l++) {
+    if (kind[l] < 2 && Math.min(D[ends[l * 2]], D[ends[l * 2 + 1]]) < skin + maxMove * 2 + len[l]) lying.push(l);
+  }
+  const touchThreads = () => {
+    for (const l of lying) {
+      const i = ends[l * 2], j = ends[l * 2 + 1], a = i * 3, b = j * 3;
+      if (!W[i] && !W[j]) continue;
+      for (let t = 0.25; t < 1; t += 0.25) {
+        const r = 1 - t;
+        const d = skin * 0.9 - body.distance(X[a] * r + X[b] * t, X[a + 1] * r + X[b + 1] * t, X[a + 2] * r + X[b + 2] * t);
+        if (d <= 0) continue;
+        const { x, y, z } = body.g, k = Math.min(d, maxMove) / (r * r + t * t);
+        if (W[i]) { X[a] += x * k * r; X[a + 1] += y * k * r; X[a + 2] += z * k * r; }
+        if (W[j]) { X[b] += x * k * t; X[b + 1] += y * k * t; X[b + 2] += z * k * t; }
+      }
     }
   };
   // The search is the slow part. It looks a bit further than needed, and its result is
@@ -317,6 +442,7 @@ export function step(cloth, state) {
       if (wq) { X[q] -= x; X[q + 1] -= y; X[q + 2] -= z; }
     }
     if (!extra && round % 4 === 1) resolveContacts(contacts, flat, thickness, FLOOR);
+    if (round % 3 === 2) touchThreads();
     touchBody(); // every round, so that threads feel her weight instead of slipping through
     if (!extra) floor();
   }
@@ -349,6 +475,31 @@ export function step(cloth, state) {
     const slide = Math.sqrt(dx * dx + dy * dy + dz * dz);
     const k = slide ? Math.min(1, GRIP * Math.min(pushed[c], 1) / slide) : 0; // friction
     X[n] -= dx * k; X[n + 1] -= dy * k; X[n + 2] -= dz * k;
+  }
+
+  refuse(flat, body, limits, maxMove * 5, touchBody);
+
+  // how tight the fabric is around each finger, compared with what it allows
+  if (holding) {
+    const most = new Float64Array(awake.length); // the tightest thread anywhere in each fabric
+    for (let l = 0; l < total; l++) if (!kind[l]) {
+      const a = ends[l * 2] * 3, b = ends[l * 2 + 1] * 3;
+      const d2 = (X[a] - X[b]) ** 2 + (X[a + 1] - X[b + 1]) ** 2 + (X[a + 2] - X[b + 2]) ** 2;
+      const r = d2 / (len[l] * limits[owner[l]]) ** 2;
+      if (r > most[owner[l]]) most[owner[l]] = r;
+    }
+    awake.forEach((f, i) => { f.tight = Math.sqrt(most[i]); });
+  }
+  for (const p of pins) if (p.held) {
+    let tight = 0;
+    for (const i of nearby(p, cloth.gap * 4)) for (let k = flat.linkAt[i]; k < flat.linkAt[i + 1]; k++) {
+      const l = flat.linksOf[k], a = ends[l * 2] * 3, b = ends[l * 2 + 1] * 3;
+      if (kind[l]) continue;
+      tight = Math.max(tight, Math.hypot(X[a] - X[b], X[a + 1] - X[b + 1], X[a + 2] - X[b + 2]) / len[l] / limits[owner[l]]);
+    }
+    p.tight = tight;
+    // caught on something: tight, and still well short of where the finger is
+    p.snag = Math.max(tight, p.f.tight - 0.3) > 1.12 && p.target && Math.hypot(p.target.x - p.x, p.target.y - p.y, p.target.z - p.z) > 10 ? (p.snag || 0) + 1 : 0;
   }
 
   // 5. write the result back
@@ -457,13 +608,15 @@ function ripTensest(cloth, f) {
 function checkOverpull(cloth, state) {
   if (cloth.wait > 0) cloth.wait--;
   for (const p of cloth.points) {
-    if (!p.held) { p.want = p.rippedAt = null; continue; }
+    if (!p.held) { p.want = p.rippedAt = null; p.tight = 1; p.snag = 0; continue; }
     if (!p.want) continue;
     reachToward(cloth, p, state.body);
+    const snagged = p.snag > 12; // held back by her, not by pins
+    if (snagged) p.over = Math.max(p.over, Math.hypot(p.want.x - p.x, p.want.y - p.y, p.want.z - p.z));
     const needed = 15 + (1 - p.f.tearing) * 200;
     const arrived = Math.hypot(p.x - p.target.x, p.y - p.target.y, p.z - p.target.z) < cloth.gap * 2;
     const moved = !p.rippedAt || Math.hypot(p.want.x - p.rippedAt.x, p.want.y - p.rippedAt.y, p.want.z - p.rippedAt.z) > 8;
-    if (p.f.tearing > 0 && arrived && moved && p.over > needed && !cloth.wait) {
+    if (p.f.tearing > 0 && (arrived || snagged) && moved && p.over > needed && !cloth.wait) {
       ripTensest(cloth, p.f);
       p.rippedAt = p.want;
       cloth.wait = 5; // the rip spreads in stages, not all at once
@@ -471,9 +624,19 @@ function checkOverpull(cloth, state) {
   }
 }
 
+// Does the straight line from p to a direct neighbour q come too close to her?
+function crosses(body, p, q) {
+  const l = Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z), parts = Math.max(1, Math.ceil(l / 2));
+  for (let s = 0; s <= parts; s++) {
+    const t = s / parts;
+    if (body.distance(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t, p.z + (q.z - p.z) * t) < SAFE) return true;
+  }
+  return false;
+}
+
 // Round off the jagged edge a tear leaves behind. Called every frame while needed;
 // each torn vertex gets a fixed number of passes, so holes don't keep growing.
-export function softenTears(cloth) {
+export function softenTears(cloth, body) {
   const uses = new Map(); // edges belonging to only one triangle are the outline
   for (const tri of cloth.tris) for (let i = 0; i < 3; i++) {
     const p = tri[i], q = tri[(i + 1) % 3];
@@ -491,7 +654,12 @@ export function softenTears(cloth) {
   const keys = ['u', 'v', 'x', 'y', 'z', 'px', 'py', 'pz'];
   {
     const moves = jagged.map(([p, [a, b]]) => keys.map(k => p[k] + ((a[k] + b[k]) / 2 - p[k]) * 0.5));
-    jagged.forEach(([p], i) => keys.forEach((k, j) => { p[k] = moves[i][j]; }));
+    jagged.forEach(([p], i) => {
+      const old = keys.map(k => p[k]);
+      keys.forEach((k, j) => { p[k] = moves[i][j]; });
+      // smoothing must not pull a thread into her either
+      if (body && body.distance(p.x, p.y, p.z) < 30 && [...p.n].some(q => crosses(body, p, q))) keys.forEach((k, j) => { p[k] = old[j]; });
+    });
   }
   for (const [p] of jagged) p.smoothed++;
   cloth.softening = jagged.length > 0;

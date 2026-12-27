@@ -10,7 +10,11 @@ export function setupControls(canvas, view, state) {
   let wheel;
   const select = f => { // show the settings of one fabric, or of none
     state.selected = f;
-    $('panel').hidden = !f;
+    if ($('panel').hidden === Boolean(f)) {
+      $('panel').hidden = !f;
+      document.body.classList.toggle('editing', Boolean(f)); // upright, this makes room for the panel
+      view.resize();
+    }
     if (!f) return;
     wheel.show(f.color);
     for (const key of sliders) $(key).value = Math.round(f[key] * 100);
@@ -68,13 +72,13 @@ export function setupControls(canvas, view, state) {
     if (!best) return;
     if (state.tool === 'trash') { g.trash = best; g.camera = true; return; } // a drag still turns the view
     start(g);
-    if (state.tool === 'tear') { g.tear = true; g.width = best.f.tearing; return; } // only tears, nothing else
+    if (state.tool === 'tear') { g.tear = true; g.width = 0.3 + best.f.tearing * 0.7; return; } // only tears, nothing else
     if (state.tool === 'pin') {
       if (pin) g.slide = pin; else g.place = best;
       return;
     }
     g.p = best;
-    best.held = true;
+    best.held = true; best.tight = best.f.tight = 1; best.snag = 0;
     g.depth = best.d; g.ox = best.sx - at.clientX; g.oy = best.sy - at.clientY;
     if (!pin) g.timer = setTimeout(() => { // long press selects the fabric
       drop(g); select(fabricAt(state.cloth, best)); navigator.vibrate?.(30);
@@ -98,7 +102,6 @@ export function setupControls(canvas, view, state) {
       // more tearing makes a wider gash
       const l = Math.hypot(g.x - from.x, g.y - from.y) || 1;
       const nx = -(g.y - from.y) / l, ny = (g.x - from.x) / l;
-      if (!g.width) return;
       for (const k of [-1, 0, 1]) {
         const w = k * g.width * 8;
         state.cloth.points.forEach(view.project);
@@ -174,15 +177,26 @@ export function setupControls(canvas, view, state) {
     e.preventDefault();
     travel(key === 'y' || e.shiftKey ? 'redo' : 'undo');
   });
-  on('grav', b => { state.gravity = !state.gravity; wake(state.cloth); b.textContent = state.gravity ? 'Gravity off' : 'Gravity on'; });
+  on('grav', b => { state.gravity = !state.gravity; wake(state.cloth); 
+    b.setAttribute('aria-pressed', !state.gravity);
+    b.dataset.name = state.gravity ? 'Turn gravity off' : 'Turn gravity on';
+    b.setAttribute('aria-label', b.dataset.name);
+  });
   on('reset', () => { dropAll(); history.run(() => state.reset()); select(null); });
   on('home', () => view.home());
   on('close', () => select(null));
   on('full', async () => {
     try {
+      if (document.fullscreenElement) { await document.exitFullscreen(); return; }
       await document.documentElement.requestFullscreen();
-      await screen.orientation.lock('landscape');
-    } catch { /* iPhones do not support this; rotate by hand */ }
+    } catch { /* iPhones do not support this */ }
+  });
+
+  document.addEventListener('fullscreenchange', () => {
+    const b = $('full'), full = Boolean(document.fullscreenElement);
+    b.setAttribute('aria-pressed', full);
+    b.dataset.name = full ? 'Leave full screen' : 'Full screen';
+    b.setAttribute('aria-label', b.dataset.name);
   });
 
   // settings of the selected fabric; one drag of a slider is one step for undo

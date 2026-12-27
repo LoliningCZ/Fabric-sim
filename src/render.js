@@ -31,7 +31,7 @@ export function createView(canvas) {
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     renderer.setPixelRatio(ratio);
     renderer.setSize(view.W, view.H, false);
-    view.fit = Math.min(view.W / 700, view.H / 520);
+    view.fit = Math.min(view.W / (innerHeight > innerWidth ? 580 : 700), view.H / 520);
   };
 
   // fabric space -> rotated by the current view (y down, z away from you)

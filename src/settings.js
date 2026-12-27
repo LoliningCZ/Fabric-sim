@@ -30,7 +30,13 @@ export function setupSettings(state) {
       timer = setTimeout(() => {
         const box = button.getBoundingClientRect();
         tip.textContent = button.dataset.name;
-        tip.style.left = Math.min(box.left + box.width / 2, innerWidth - 40) + 'px';
+        // buttons on the right show their name on the left, those at the bottom above
+        const middle = box.top + box.height / 2;
+        const side = box.right > innerWidth - 70 && (button.closest('nav') || middle < innerHeight / 2 && innerHeight > innerWidth);
+        const low = !side && middle > innerHeight / 2;
+        tip.classList.toggle('left', Boolean(side));
+        tip.style.left = (side ? box.left - 8 : Math.max(40, Math.min(box.left + box.width / 2, innerWidth - 40))) + 'px';
+        tip.style.top = (side ? middle : low ? box.top - 34 : box.bottom + 8) + 'px';
         tip.hidden = false;
       }, 600);
     };

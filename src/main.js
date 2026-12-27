@@ -52,7 +52,7 @@ function loop(now) {
     owed -= 1000 / 60;
     if (performance.now() - start > 12) { owed = 0; break; } // slow device: stay responsive
   }
-  if (state.cloth.softening) softenTears(state.cloth); // round off fresh tears
+  if (state.cloth.softening) softenTears(state.cloth, state.body); // round off fresh tears
   view.draw(state.cloth, state);
   requestAnimationFrame(loop);
 }

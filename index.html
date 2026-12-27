@@ -51,11 +51,21 @@
     <small>Changing quality removes all fabric. Undo brings it back.</small>
   </div>
   <nav>
-    <button id="clear">Clear pins</button>
-    <button id="grav">Gravity off</button>
-    <button id="reset">Reset</button>
-    <button id="home">Reset view</button>
-    <button id="full">Full screen</button>
+    <button id="full" class="round" data-name="Full screen" aria-label="Full screen" aria-pressed="false">
+      <svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg>
+    </button>
+    <button id="home" class="round" data-name="Reset view" aria-label="Reset view">
+      <svg viewBox="0 0 24 24"><path d="M3.500 11.500 12 4l8.500 7.500M6 9.500V20h12V9.500"/></svg>
+    </button>
+    <button id="grav" class="round" data-name="Turn gravity off" aria-label="Turn gravity off" aria-pressed="false">
+      <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10.500l5 5 5-5M5 20.500h14"/></svg>
+    </button>
+    <button id="clear" class="round" data-name="Clear pins" aria-label="Clear pins">
+      <svg viewBox="0 0 24 24"><circle cx="17" cy="7" r="4" style="fill: currentColor"/><path d="M14 10 3 21M4 4l7 7M11 4l-7 7"/></svg>
+    </button>
+    <button id="reset" class="round" data-name="Remove all fabric" aria-label="Remove all fabric">
+      <svg viewBox="0 0 24 24"><path d="M19.500 12a7.500 7.500 0 1 1-2.200-5.300L20 9.400M20 4v5.400h-5.400"/></svg>
+    </button>
   </nav>
   <aside id="panel" hidden>
     <button id="close">Close</button>
@@ -65,10 +75,9 @@
     <label>Stiffness <input id="stiffness" type="range" value="20"></label>
     <label>Transparency <input id="transparency" type="range" max="90" value="0"></label>
     <label>Finish <input id="gloss" type="range" value="20"></label>
-    <label>Tearing <input id="tearing" type="range" value="50"></label>
+    <label>Tearing <input id="tearing" type="range" value="0"></label>
   </aside>
   <p id="problem" hidden>The mannequin did not load. Check that public/mannequin.bin is there.</p>
-  <div id="turn">Turn your phone sideways</div>
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>

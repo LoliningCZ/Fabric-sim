@@ -1,29 +1,49 @@
-import { pull, scratch } from './cloth.js';
+import { pull, scratch, addFabric, removePiece, fabricAt, wake } from './cloth.js';
 import { cut } from './cut.js';
 import { setupWheel } from './wheel.js';
 
 export function setupControls(canvas, view, state) {
   const fingers = new Map();
   const $ = id => document.getElementById(id);
-  const select = on => { state.selected = on; $('panel').hidden = !on; };
+  const { history } = state;
+  const sliders = ['elasticity', 'stiffness', 'transparency', 'gloss', 'tearing'];
+  let wheel;
+  const select = f => { // show the settings of one fabric, or of none
+    state.selected = f;
+    $('panel').hidden = !f;
+    if (!f) return;
+    wheel.show(f.color);
+    for (const key of sliders) $(key).value = Math.round(f[key] * 100);
+  };
   const drop = g => {
     if (g.p) g.p.held = false;
     if (g.slide) state.paused = false;
     g.p = g.slide = null;
     clearTimeout(g.timer);
+    if (g.open) { g.open = false; history.end(g.did); }
+  };
+  // from here until the finger lifts counts as one step for undo
+  const start = g => { g.open = true; g.did = false; history.begin(); };
+  const dropAll = () => { fingers.forEach(drop); fingers.clear(); state.cutLine = null; };
+  state.changed = () => { // after undo or redo: keep the same fabric selected if it still exists
+    const f = state.selected && state.cloth.fabrics.find(o => o.id === state.selected.id);
+    select(f || null);
+    $('quality').value = state.quality;
   };
   const camera = () => [...fingers.values()].filter(g => g.camera);
 
   const local = e => ({ clientX: e.clientX, clientY: e.clientY - canvas.getBoundingClientRect().top });
   const nearest = (e, radius, ok = () => true) => {
-    let best = null;
+    const near = [];
     for (const p of state.cloth.points) {
       if (p.held || !p.n.size || !ok(p)) continue;
       view.project(p);
       const d = Math.hypot(p.sx - e.clientX, p.sy - e.clientY);
-      if (d < radius) { best = p; radius = d; }
+      // of several layers under the finger, prefer the one in front
+      if (d < radius) near.push([d + p.d * 0.15, p]);
     }
-    return best;
+    near.sort((a, b) => a[0] - b[0]);
+    return near.find(([, p]) => !view.hidden(p))?.[1] || null; // not through the mannequin
   };
 
   canvas.addEventListener('pointerdown', e => {
@@ -35,7 +55,7 @@ export function setupControls(canvas, view, state) {
         state.cutLine = null;
         for (const other of fingers.values()) { other.line = false; other.camera = true; }
         g.camera = true;
-      } else g.line = true;
+      } else { g.line = true; start(g); }
       fingers.set(e.pointerId, g);
       return;
     }
@@ -46,7 +66,9 @@ export function setupControls(canvas, view, state) {
       camera: !best, moved: false };
     fingers.set(e.pointerId, g);
     if (!best) return;
-    if (state.tool === 'tear') { g.tear = true; return; } // only tears, nothing else
+    if (state.tool === 'trash') { g.trash = best; g.camera = true; return; } // a drag still turns the view
+    start(g);
+    if (state.tool === 'tear') { g.tear = true; g.width = best.f.tearing; return; } // only tears, nothing else
     if (state.tool === 'pin') {
       if (pin) g.slide = pin; else g.place = best;
       return;
@@ -55,7 +77,7 @@ export function setupControls(canvas, view, state) {
     best.held = true;
     g.depth = best.d; g.ox = best.sx - at.clientX; g.oy = best.sy - at.clientY;
     if (!pin) g.timer = setTimeout(() => { // long press selects the fabric
-      drop(g); select(true); navigator.vibrate?.(30);
+      drop(g); select(fabricAt(state.cloth, best)); navigator.vibrate?.(30);
     }, 500);
   });
 
@@ -70,22 +92,24 @@ export function setupControls(canvas, view, state) {
     if (Math.hypot(g.x - g.startX, g.y - g.startY) > 8) { g.moved = true; clearTimeout(g.timer); }
 
     if (g.line) {
-      state.cutLine = { from: { x: g.startX, y: g.startY }, to: { x: g.x, y: g.y } };
+      state.cutLine = { from: { x: g.startX, y: g.startY }, to: { x: g.x, y: g.y },
+        color: state.cutLine?.color || nearest(at, 40)?.f.color };
     } else if (g.tear) {
-      if (!state.tearing) return;
       // more tearing makes a wider gash
       const l = Math.hypot(g.x - from.x, g.y - from.y) || 1;
       const nx = -(g.y - from.y) / l, ny = (g.x - from.x) / l;
+      if (!g.width) return;
       for (const k of [-1, 0, 1]) {
-        const w = k * state.tearing * 8;
+        const w = k * g.width * 8;
         state.cloth.points.forEach(view.project);
-        scratch(state.cloth, { x: from.x + nx * w, y: from.y + ny * w }, { x: g.x + nx * w, y: g.y + ny * w });
+        g.did = scratch(state.cloth, { x: from.x + nx * w, y: from.y + ny * w }, { x: g.x + nx * w, y: g.y + ny * w }, view.hidden) || g.did;
       }
     } else if (g.slide && g.moved) { // pin tool: slide the pin across the fabric
       const to = nearest(at, 40, p => !p.pin);
-      if (to) { g.slide.pin = false; to.pin = true; g.slide = to; state.paused = true; }
+      if (to) { g.slide.pin = false; to.pin = true; g.slide = to; state.paused = true; g.did = true; wake(state.cloth); }
     } else if (g.p && g.moved) {
       const want = view.unproject(g.x + g.ox, g.y + g.oy, g.depth);
+      g.did = true;
       pull(state.cloth, g.p, want, state);
     } else if (g.camera) {
       const now = camera();
@@ -111,14 +135,17 @@ export function setupControls(canvas, view, state) {
     if (g.line && state.cutLine) {
       if (e.type === 'pointerup') {
         state.cloth.points.forEach(view.project);
-        cut(state.cloth, state.cutLine.from, state.cutLine.to);
+        g.did = cut(state.cloth, state.cutLine.from, state.cutLine.to, view.hidden);
       }
       state.cutLine = null;
     }
     if (!g.moved && e.type === 'pointerup') {
-      if (g.camera) select(false); // tap empty space to close
-      if (g.place) g.place.pin = true;
-      if (g.slide) g.slide.pin = false; // tap a pin to remove it
+      if (g.trash?.n.size) {
+        history.run(() => removePiece(state.cloth, g.trash));
+        if (!state.cloth.fabrics.includes(state.selected)) select(null);
+      } else if (g.camera) select(null); // tap empty space to close
+      if (g.place) { g.place.pin = true; g.did = true; wake(state.cloth); }
+      if (g.slide) { g.slide.pin = false; g.did = true; wake(state.cloth); } // tap a pin to remove it
     }
     drop(g);
     fingers.delete(e.pointerId);
@@ -127,25 +154,50 @@ export function setupControls(canvas, view, state) {
   canvas.addEventListener('pointercancel', release);
 
   const on = (id, fn) => { $(id).onclick = e => fn(e.currentTarget); };
-  on('clear', () => state.cloth.points.forEach(p => { p.pin = false; }));
-  for (const tool of ['hand', 'pin', 'tear', 'scissors']) on(tool, () => {
-    state.tool = tool;
-    for (const t of ['hand', 'pin', 'tear', 'scissors']) $(t).setAttribute('aria-pressed', t === tool);
+  on('clear', () => {
+    if (!state.cloth.points.some(p => p.pin)) return;
+    history.run(() => { state.cloth.points.forEach(p => { p.pin = false; }); wake(state.cloth); });
   });
-  on('grav', b => { state.gravity = !state.gravity; b.textContent = state.gravity ? 'Gravity off' : 'Gravity on'; });
-  on('reset', () => { fingers.forEach(drop); fingers.clear(); state.reset(); });
+  const tools = ['hand', 'pin', 'tear', 'scissors', 'trash'];
+  for (const tool of tools) on(tool, () => {
+    state.tool = tool;
+    for (const t of tools) $(t).setAttribute('aria-pressed', t === tool);
+  });
+  on('add', () => { dropAll(); history.run(() => addFabric(state.cloth)); });
+  const travel = way => { dropAll(); history[way](); };
+  on('undo', () => travel('undo'));
+  on('redo', () => travel('redo'));
+  addEventListener('keydown', e => {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    const key = e.key.toLowerCase();
+    if (key !== 'z' && key !== 'y') return;
+    e.preventDefault();
+    travel(key === 'y' || e.shiftKey ? 'redo' : 'undo');
+  });
+  on('grav', b => { state.gravity = !state.gravity; wake(state.cloth); b.textContent = state.gravity ? 'Gravity off' : 'Gravity on'; });
+  on('reset', () => { dropAll(); history.run(() => state.reset()); select(null); });
   on('home', () => view.home());
-  on('close', () => select(false));
+  on('close', () => select(null));
   on('full', async () => {
     try {
       await document.documentElement.requestFullscreen();
       await screen.orientation.lock('landscape');
     } catch { /* iPhones do not support this; rotate by hand */ }
   });
-  setupWheel($('wheel'), $('dot'), $('light'), state);
-  $('elasticity').oninput = e => { state.elasticity = e.target.value / 100; };
-  $('stiffness').oninput = e => { state.stiffness = e.target.value / 100; };
-  $('transparency').oninput = e => { state.transparency = e.target.value / 100; };
-  $('gloss').oninput = e => { state.gloss = e.target.value / 100; };
-  $('tearing').oninput = e => { state.tearing = e.target.value / 100; };
+
+  // settings of the selected fabric; one drag of a slider is one step for undo
+  let editing = false;
+  const edit = (key, value) => {
+    const f = state.selected;
+    if (!f) return;
+    if (!editing) { editing = true; history.begin(); }
+    f[key] = value;
+    wake(state.cloth);
+  };
+  const done = () => { if (editing) { editing = false; history.end(true); } };
+  wheel = setupWheel($('wheel'), $('dot'), $('light'), color => edit('color', color), done);
+  for (const key of sliders) {
+    $(key).oninput = e => edit(key, e.target.value / 100);
+    $(key).onchange = done;
+  }
 }

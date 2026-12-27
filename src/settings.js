@@ -10,9 +10,12 @@ export function setupSettings(state) {
 
   $('theme').onchange = e => { theme(e.target.value); save('theme', e.target.value); };
   $('quality').onchange = e => {
-    state.quality = Number(e.target.value);
+    state.history.run(() => {
+      state.quality = Number(e.target.value);
+      state.reset();
+    });
+    state.changed();
     save('quality', state.quality);
-    state.reset();
   };
   $('gear').addEventListener('click', () => { $('settings').hidden = !$('settings').hidden; });
   $('c').addEventListener('pointerdown', () => { $('settings').hidden = true; });

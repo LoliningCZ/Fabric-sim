@@ -1,10 +1,13 @@
 // Scissors: split every triangle the line passes over, so the edges come out straight.
+import { touched } from './cloth.js';
+
 const CAMERA = 1100; // same as in render.js
 
-// from and to are screen positions, and every point must already be projected
-export function cut(cloth, from, to) {
+// from and to are screen positions, and every point must already be projected.
+// Parts for which hidden() is true, such as those behind the mannequin, are spared.
+export function cut(cloth, from, to, hidden = () => false) {
   const lx = to.x - from.x, ly = to.y - from.y, len = Math.hypot(lx, ly);
-  if (len < 10) return;
+  if (len < 10) return false;
   const side = new Map(); // signed distance of each vertex from the line
   const distanceTo = p => {
     let d = side.get(p);
@@ -27,7 +30,7 @@ export function cut(cloth, from, to) {
       const s = da / (da - db);
       const x = a.sx + (b.sx - a.sx) * s, y = a.sy + (b.sy - a.sy) * s;
       const along = ((x - from.x) * lx + (y - from.y) * ly) / (len * len);
-      if (along >= 0 && along <= 1) {
+      if (along >= 0 && along <= 1 && !hidden(a)) {
         const wa = CAMERA + a.d, wb = CAMERA + b.d; // undo perspective
         const t = Math.max(0.15, Math.min(0.85, s * wa / (s * wa + (1 - s) * wb)));
         hit = { a, b, t, tip: false, sides: null };
@@ -45,14 +48,14 @@ export function cut(cloth, from, to) {
     if (count === 1) hits.find(Boolean).tip = true; // the slit ends here
     return { tri, hits, count };
   });
-  if (!plan.some(t => t.count)) return;
+  if (!plan.some(t => t.count)) return false;
 
   // 2. make the new vertices: two where the fabric separates, one at the ends
   const make = h => {
     const { a, b, t } = h;
     const mix = k => a[k] + (b[k] - a[k]) * t;
     const p = { u: mix('u'), v: mix('v'), x: mix('x'), y: mix('y'), z: mix('z'),
-      px: mix('px'), py: mix('py'), pz: mix('pz'), held: false, pin: false, n: new Set() };
+      px: mix('px'), py: mix('py'), pz: mix('pz'), held: false, pin: false, f: a.f, n: new Set() };
     cloth.points.push(p);
     return p;
   };
@@ -123,4 +126,6 @@ export function cut(cloth, from, to) {
   cloth.edge = [...edges.values()].flatMap(row => [...row.values()]);
   cloth.torn = true;
   cloth.reach.clear();
+  touched(cloth);
+  return true;
 }

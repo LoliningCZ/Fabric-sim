@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 
 const CAMERA = 1100; // perspective distance (cut.js uses the same number)
-const HOME = { yaw: 0, pitch: 0, zoom: 1, panX: 0, panY: 0 };
+const HOME = { yaw: 0, pitch: 0.2, zoom: 0.82, panX: 0, panY: 0 }; // slightly from above, so the floor shows
 
 export function createView(canvas) {
-  // three.js draws the fabric on a canvas underneath; the original canvas stays
+  // three.js draws the fabric and the mannequin on a canvas underneath; the original canvas stays
   // on top for touch input, pins, the selection outline and the cut line.
   const under = document.createElement('canvas');
   canvas.before(under);
@@ -18,15 +18,10 @@ export function createView(canvas) {
   sun.position.set(0.35, 0.55, 0.75);
   scene.add(new THREE.AmbientLight(0xffffff, 1.5), sun);
 
-  const front = new THREE.MeshStandardMaterial({ side: THREE.FrontSide });
-  const back = new THREE.MeshStandardMaterial({ side: THREE.BackSide });
-  const geometry = new THREE.BufferGeometry();
-  for (const material of [front, back]) {
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.frustumCulled = false;
-    scene.add(mesh);
-  }
-
+  // everything in the world hangs in here and turns with the view
+  const world = new THREE.Group();
+  world.matrixAutoUpdate = false;
+  scene.add(world);
   const view = { ...HOME, W: 0, H: 0, fit: 1 };
   view.home = () => Object.assign(view, HOME);
   view.resize = () => {
@@ -77,43 +72,110 @@ export function createView(canvas) {
     camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
   };
 
-  let shownTris, positions;
-  const rebuild = ({ points, tris }) => {
-    shownTris = tris;
-    const index = new Map(points.map((p, i) => [p, i]));
-    geometry.dispose();
-    positions = new THREE.BufferAttribute(new Float32Array(points.length * 3), 3);
-    positions.setUsage(THREE.DynamicDrawUsage);
-    geometry.setAttribute('position', positions);
-    geometry.deleteAttribute('normal');
-    // corners are listed b/c swapped so the side facing you at the start is the front
-    geometry.setIndex(tris.flatMap(([a, b, c]) => [index.get(a), index.get(c), index.get(b)]));
+  let body = null;
+  view.addBody = b => {
+    body = b;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(b.positions, 3));
+    geometry.setIndex(new THREE.BufferAttribute(b.index, 1));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(b.normals, 3));
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: 0xb9aea1, roughness: 0.75 }));
+    mesh.frustumCulled = false;
+    world.add(mesh);
   };
 
-  const drawFabric = (cloth, { color, transparency, gloss }) => {
-    if (cloth.tris !== shownTris) rebuild(cloth); // after a cut, tear or reset
-    cloth.points.forEach((p, i) => {
-      const [x, y, z] = rotate(p);
-      positions.setXYZ(i, x, -y, -z);
+  // Is p behind the mannequin, seen from here?
+  view.hidden = p => {
+    if (!body) return false;
+    const cy = Math.cos(view.yaw), sy = Math.sin(view.yaw);
+    const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
+    return body.hides(p, { x: CAMERA * cp * sy, y: -CAMERA * sp, z: -CAMERA * cp * cy });
+  };
+
+  // One mesh per fabric, because each has its own color and finish
+  const shown = new Map();
+  const addMesh = f => {
+    const geometry = new THREE.BufferGeometry();
+    const front = new THREE.MeshStandardMaterial({ side: THREE.FrontSide });
+    const back = new THREE.MeshStandardMaterial({ side: THREE.BackSide });
+    const meshes = [front, back].map(material => {
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.frustumCulled = false;
+      world.add(mesh);
+      return mesh;
     });
-    positions.needsUpdate = true;
-    geometry.computeVertexNormals();
-    const clear = transparency > 0;
-    for (const m of [front, back]) {
-      if (m.transparent !== clear) { m.transparent = clear; m.needsUpdate = true; }
-      m.depthWrite = !clear;
-      m.opacity = 1 - transparency;
-      m.roughness = 1 - gloss * 0.8;
-      m.color.set(color);
+    const s = { geometry, front, back, meshes, points: [], positions: null };
+    shown.set(f.id, s);
+    return s;
+  };
+
+  let shownTris, shownFabrics;
+  const rebuild = ({ tris, fabrics }) => { // after a cut, tear, undo, new or removed fabric
+    shownTris = tris; shownFabrics = fabrics.map(f => f.id).join();
+    const ids = new Set(fabrics.map(f => f.id));
+    for (const [id, s] of shown) if (!ids.has(id)) {
+      world.remove(...s.meshes);
+      s.geometry.dispose(); s.front.dispose(); s.back.dispose();
+      shown.delete(id);
     }
-    back.color.multiplyScalar(0.55);
+    const parts = new Map(fabrics.map(f => [f, { index: new Map(), corners: [] }]));
+    for (const [a, b, c] of tris) {
+      const { index, corners } = parts.get(a.f);
+      // corners are listed b/c swapped so the side facing up at the start is the front
+      for (const p of [a, c, b]) {
+        if (!index.has(p)) index.set(p, index.size);
+        corners.push(index.get(p));
+      }
+    }
+    for (const [f, { index, corners }] of parts) {
+      const s = shown.get(f.id) || addMesh(f);
+      s.geometry.dispose();
+      s.points = [...index.keys()];
+      s.positions = new THREE.BufferAttribute(new Float32Array(s.points.length * 3), 3);
+      s.positions.setUsage(THREE.DynamicDrawUsage);
+      s.geometry.setAttribute('position', s.positions);
+      s.geometry.deleteAttribute('normal');
+      s.geometry.setIndex(corners);
+      s.fresh = true;
+    }
+  };
+
+  const drawWorld = cloth => {
+    if (cloth.tris !== shownTris || cloth.fabrics.map(f => f.id).join() !== shownFabrics) rebuild(cloth);
+    for (const f of cloth.fabrics) {
+      const s = shown.get(f.id);
+      if (s.fresh || !f.asleep || !s.asleep) { // resting fabric looks the same as last time
+        s.points.forEach((p, i) => s.positions.setXYZ(i, p.x, p.y, p.z));
+        s.positions.needsUpdate = true;
+        s.geometry.computeVertexNormals();
+        s.fresh = false; s.asleep = f.asleep;
+      }
+      const clear = f.transparency > 0;
+      for (const m of [s.front, s.back]) {
+        if (m.transparent !== clear) { m.transparent = clear; m.needsUpdate = true; }
+        m.depthWrite = !clear;
+        m.opacity = 1 - f.transparency;
+        m.roughness = 1 - f.gloss * 0.8;
+        m.color.set(f.color);
+      }
+      s.back.color.multiplyScalar(0.55);
+    }
+    // the same turning as rotate(), with y and z flipped to what three.js expects
+    const cy = Math.cos(view.yaw), sy = Math.sin(view.yaw);
+    const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
+    world.matrix.set(
+      cy, 0, sy, 0,
+      -sy * sp, -cp, cy * sp, 0,
+      sy * cp, -sp, -cy * cp, 0,
+      0, 0, 0, 1);
+    world.matrixWorldNeedsUpdate = true;
     aimCamera();
     renderer.render(scene, camera);
   };
 
   view.draw = (cloth, state) => {
-    const { color, selected, cutLine } = state;
-    drawFabric(cloth, state);
+    const { selected, cutLine } = state;
+    drawWorld(cloth);
     ctx.clearRect(0, 0, view.W, view.H);
     cloth.points.forEach(view.project);
     if (selected) {
@@ -121,17 +183,19 @@ export function createView(canvas) {
       ctx.strokeStyle = '#ffb000'; ctx.lineWidth = 4; ctx.lineCap = 'round';
       ctx.shadowColor = '#ffb000'; ctx.shadowBlur = 12;
       ctx.beginPath();
-      for (const [a, b] of cloth.edge) { ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); }
+      for (const [a, b] of cloth.edge) if (a.f === selected) { ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); }
       ctx.stroke();
       ctx.restore();
     }
     ctx.fillStyle = '#f2c14e';
     for (const p of cloth.points) if (p.pin) {
+      ctx.globalAlpha = view.hidden(p) ? 0.3 : 1; // faint when it is behind her
       ctx.beginPath(); ctx.arc(p.sx, p.sy, 8, 0, Math.PI * 2); ctx.fill();
     }
+    ctx.globalAlpha = 1;
     if (cutLine) {
       // black on light fabric, white on dark fabric, with a thin opposite edge
-      const [r, g, b] = [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16));
+      const [r, g, b] = [1, 3, 5].map(i => parseInt((cutLine.color || '#ffffff').slice(i, i + 2), 16));
       const dark = 0.2126 * r + 0.7152 * g + 0.0722 * b < 100;
       ctx.save();
       ctx.lineCap = 'round';

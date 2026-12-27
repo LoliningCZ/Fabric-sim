@@ -12,7 +12,7 @@ export function emptyCloth(N = 48) {
     contacts: [], margin: 0, speed: 1 };
 }
 
-const LOOK = { color: '#4a7fc4', elasticity: 0.3, stiffness: 0.2, transparency: 0, gloss: 0.2, tearing: 0.5 };
+const LOOK = { color: '#4a7fc4', elasticity: 0.3, stiffness: 0.2, transparency: 0, gloss: 0.2, tearing: 0 };
 const unused = (cloth, key) => { let n = 0; while (cloth.fabrics.some(f => f[key] === n)) n++; return n; };
 
 // Lay a new fabric flat on the floor. A height of 1 is the square one, 2 is twice as long.

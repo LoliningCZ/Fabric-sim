@@ -65,7 +65,7 @@ function measure(X, p, a, b, c) {
 }
 
 // Keeps every vertex on the side of the fabric surface where it started the step
-export function resolveContacts(contacts, { X, P, W }, thickness, floor) {
+export function resolveContacts(contacts, { X, P, W, H }, least, floor) {
   const move = (v, k) => {
     for (let i = 0; i < 3; i++) {
       const d = (i === 0 ? m.x : i === 1 ? m.y : m.z) * k;
@@ -74,12 +74,13 @@ export function resolveContacts(contacts, { X, P, W }, thickness, floor) {
     }
   };
   // held, pinned and floor-resting points cannot give way
-  const weight = (v, dir) => !W[v] || (X[v * 3 + 1] >= floor - 0.1 && m.y * dir > 0) ? 0 : 1;
+  const weight = (v, dir) => !W[v] || (X[v * 3 + 1] >= floor - H[v] - 0.1 && m.y * dir > 0) ? 0 : 1;
   for (let n = 0; n < contacts.length; n += 5) {
     const p = contacts[n], a = contacts[n + 1], b = contacts[n + 2], c = contacts[n + 3], side = contacts[n + 4];
+    const thickness = Math.max(least, H[p] + H[a]);
     if (!measure(X, p * 3, a * 3, b * 3, c * 3) || m.d * side >= thickness) continue;
     // already far through: let it be, rather than yanking it back violently
-    if (m.d * side < -thickness * 3) continue;
+    if (m.d * side < -least * 3) continue;
     const push = Math.min(thickness - m.d * side, thickness) * side * 0.3;
     const s = m.s, t = m.t, r = 1 - s - t;
     const wp = weight(p, side), wa = weight(a, -side), wb = weight(b, -side), wc = weight(c, -side);
@@ -93,8 +94,11 @@ export function resolveContacts(contacts, { X, P, W }, thickness, floor) {
 }
 
 // Keeps vertices apart from each other. Only looks in neighbouring cells of a grid.
-export function selfCollide({ X, U, V, W, count }, gap) {
-  const thick = gap * 0.9, near = gap * 2.5, limit = thick * thick; // closest two separate parts may get
+export function selfCollide({ X, U, V, W, H, count }, gap) {
+  const least = gap * 0.9, near = gap * 2.5; // closest two separate parts may get
+  let thick = least;
+  for (let n = 0; n < count; n++) if (H[n] * 2 > thick) thick = H[n] * 2;
+  const limit = thick * thick;
   room(count);
   heads.fill(-1);
   for (let n = 0; n < count; n++) {
@@ -107,9 +111,11 @@ export function selfCollide({ X, U, V, W, count }, gap) {
         const d2 = dx * dx + dy * dy + dz * dz;
         if (d2 >= limit || d2 === 0) continue;
         if (Math.abs(U[n] - U[o]) < near && Math.abs(V[n] - V[o]) < near) continue; // neighbours
+        const min = Math.max(least, H[n] + H[o]);
+        if (d2 >= min * min) continue;
         const wq = W[o];
         if (!(wp + wq)) continue;
-        const d = Math.sqrt(d2), c = (thick - d) / d / (wp + wq);
+        const d = Math.sqrt(d2), c = (min - d) / d / (wp + wq);
         const x = dx * c, y = dy * c, z = dz * c;
         if (wp) { X[p] += x; X[p + 1] += y; X[p + 2] += z; }
         if (wq) { X[q] -= x; X[q + 1] -= y; X[q + 2] -= z; }
@@ -118,4 +124,96 @@ export function selfCollide({ X, U, V, W, count }, gap) {
     const k = hash(cx, cy, cz);
     next[n] = heads[k]; heads[k] = n;
   }
+}
+
+// Threads and triangles close enough that one might poke through the other,
+// as a list of [thread start, thread end, a, b, c]
+export function findPokes({ X, U, V, threads, tris, still }, gap, range) {
+  const size = gap * 2.5, total = tris.length / 3;
+  room(total);
+  heads.fill(-1);
+  for (let n = 0; n < total; n++) {
+    const a = tris[n * 3] * 3, b = tris[n * 3 + 1] * 3, c = tris[n * 3 + 2] * 3;
+    const x = mids[n * 3] = (X[a] + X[b] + X[c]) / 3;
+    const y = mids[n * 3 + 1] = (X[a + 1] + X[b + 1] + X[c + 1]) / 3;
+    const z = mids[n * 3 + 2] = (X[a + 2] + X[b + 2] + X[c + 2]) / 3;
+    const k = hash(Math.floor(x / size), Math.floor(y / size), Math.floor(z / size));
+    next[n] = heads[k]; heads[k] = n;
+  }
+  const pairs = [], reach = Math.min(size, range + gap) ** 2, apart = gap * 3;
+  for (let l = 0; l < threads.length; l += 2) {
+    const i = threads[l], j = threads[l + 1], p = i * 3, q = j * 3;
+    const x = (X[p] + X[q]) / 2, y = (X[p + 1] + X[q + 1]) / 2, z = (X[p + 2] + X[q + 2]) / 2;
+    const cx = Math.floor(x / size), cy = Math.floor(y / size), cz = Math.floor(z / size);
+    for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gy = cy - 1; gy <= cy + 1; gy++) for (let gz = cz - 1; gz <= cz + 1; gz++) {
+      for (let n = heads[hash(gx, gy, gz)]; n >= 0; n = next[n]) {
+        const a = tris[n * 3];
+        if (Math.abs(U[i] - U[a]) <= apart && Math.abs(V[i] - V[a]) <= apart) continue; // neighbours
+        const dx = x - mids[n * 3], dy = y - mids[n * 3 + 1], dz = z - mids[n * 3 + 2];
+        if (dx * dx + dy * dy + dz * dz > reach || (still[i] && still[a])) continue;
+        pairs.push(i, j, a, tris[n * 3 + 1], tris[n * 3 + 2]);
+      }
+    }
+  }
+  return pairs;
+}
+
+// Does thread p-q go through triangle a-b-c?
+export function pokes(X, p, q, a, b, c) {
+  p *= 3; q *= 3; a *= 3; b *= 3; c *= 3;
+  const ax = X[a], ay = X[a + 1], az = X[a + 2];
+  const ux = X[b] - ax, uy = X[b + 1] - ay, uz = X[b + 2] - az, vx = X[c] - ax, vy = X[c + 1] - ay, vz = X[c + 2] - az;
+  const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+  const px = X[p] - ax, py = X[p + 1] - ay, pz = X[p + 2] - az, qx = X[q] - ax, qy = X[q + 1] - ay, qz = X[q + 2] - az;
+  const d0 = px * nx + py * ny + pz * nz, d1 = qx * nx + qy * ny + qz * nz;
+  if ((d0 > 0) === (d1 > 0)) return false;
+  const t = d0 / (d0 - d1), x = px + (qx - px) * t, y = py + (qy - py) * t, z = pz + (qz - pz) * t;
+  const uu = ux * ux + uy * uy + uz * uz, uv = ux * vx + uy * vy + uz * vz, vv = vx * vx + vy * vy + vz * vz;
+  const wu = x * ux + y * uy + z * uz, wv = x * vx + y * vy + z * vz, det = uu * vv - uv * uv;
+  const s = vv * wu - uv * wv, r = uu * wv - uv * wu;
+  return s >= 0 && r >= 0 && s + r <= det;
+}
+
+// Undo a poke with the smallest nudge that puts both back on the side they came from (S),
+// leaving them free to slide along each other
+const n3 = [0, 0, 0];
+const cross = (X, a, b, c, d) => { // direction square to the lines a-b and c-d
+  const ux = X[b] - X[a], uy = X[b + 1] - X[a + 1], uz = X[b + 2] - X[a + 2];
+  const vx = X[d] - X[c], vy = X[d + 1] - X[c + 1], vz = X[d + 2] - X[c + 2];
+  n3[0] = uy * vz - uz * vy; n3[1] = uz * vx - ux * vz; n3[2] = ux * vy - uy * vx;
+  const l = Math.sqrt(n3[0] ** 2 + n3[1] ** 2 + n3[2] ** 2);
+  if (l < 1e-6) return false;
+  n3[0] /= l; n3[1] /= l; n3[2] /= l;
+  return true;
+};
+const along = (X, a, b) => (X[a] - X[b]) * n3[0] + (X[a + 1] - X[b + 1]) * n3[1] + (X[a + 2] - X[b + 2]) * n3[2];
+export function unpoke({ X, S, P, W }, ids, spare) {
+  const [p, q, a, b, c] = ids.map(i => i * 3);
+  // each option is one group moving away from another: [group, other group, how far]
+  let best = null;
+  const offer = (one, two, x, y, before) => {
+    const now = along(X, x, y), side = before < 0 ? -1 : 1;
+    if (now * side > 0) return; // still on the right side here, so this is not where it went through
+    const far = Math.abs(now) + spare;
+    if (!best || far < best.far) best = { one, two, far, k: side, n: [...n3] };
+  };
+  for (const v of [p, q]) {
+    if (!cross(S, a, b, a, c)) continue;
+    const before = along(S, v, a);
+    if (cross(X, a, b, a, c)) offer([v], [a, b, c], v, a, before);
+  }
+  for (const [x, y] of [[a, b], [b, c], [c, a]]) {
+    if (!cross(S, p, q, x, y)) continue;
+    const before = along(S, p, x);
+    if (cross(X, p, q, x, y)) offer([p, q], [x, y], p, x, before);
+  }
+  if (!best || best.far > spare * 12) return false;
+  const free = v => W[v / 3];
+  const one = best.one.some(free) ? 1 : 0, two = best.two.some(free) ? 1 : 0;
+  if (!(one + two)) return false;
+  const shift = (group, k) => {
+    for (const v of group) if (free(v)) for (let i = 0; i < 3; i++) { const d = best.n[i] * k; X[v + i] += d; P[v + i] += d; }
+  };
+  shift(best.one, best.k * best.far / (one + two)); shift(best.two, -best.k * best.far / (one + two));
+  return true;
 }

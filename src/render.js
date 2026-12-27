@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { THICK } from './cloth.js';
 
 const CAMERA = 1100; // perspective distance (cut.js uses the same number)
 const HOME = { yaw: 0, pitch: 0.2, zoom: 0.82, panX: 0, panY: 0 }; // slightly from above, so the floor shows
@@ -92,21 +93,80 @@ export function createView(canvas) {
     return body.hides(p, { x: CAMERA * cp * sy, y: -CAMERA * sp, z: -CAMERA * cp * cy });
   };
 
-  // One mesh per fabric, because each has its own color and finish
+  // Two meshes per fabric: the front with the rounded edge, and the back. At zero
+  // thickness they lie in the same place and each is only visible from its own side.
   const shown = new Map();
   const addMesh = f => {
-    const geometry = new THREE.BufferGeometry();
-    const front = new THREE.MeshStandardMaterial({ side: THREE.FrontSide });
-    const back = new THREE.MeshStandardMaterial({ side: THREE.BackSide });
-    const meshes = [front, back].map(material => {
+    const part = () => {
+      const geometry = new THREE.BufferGeometry();
+      const material = new THREE.MeshStandardMaterial({ side: THREE.FrontSide });
       const mesh = new THREE.Mesh(geometry, material);
       mesh.frustumCulled = false;
       world.add(mesh);
-      return mesh;
-    });
-    const s = { geometry, front, back, meshes, points: [], positions: null };
+      return { geometry, material, mesh };
+    };
+    const s = { front: part(), back: part(), points: [] };
     shown.set(f.id, s);
     return s;
+  };
+  const setShape = (part, corners, count) => {
+    const { geometry } = part;
+    geometry.dispose();
+    for (const name of ['position', 'normal']) {
+      part[name] = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
+      part[name].setUsage(THREE.DynamicDrawUsage);
+      geometry.setAttribute(name, part[name]);
+    }
+    geometry.setIndex(corners);
+  };
+
+  // Place both sides half the thickness away from the middle, and round off the edge
+  const shape = (s, half) => {
+    const { points, corners, rim, front, back } = s, count = points.length;
+    const A = front.position.array, N = front.normal.array, B = back.position.array, M = back.normal.array;
+    N.fill(0);
+    s.area = s.area?.length === count ? s.area.fill(0) : new Float32Array(count);
+    s.depth = s.depth?.length === count ? s.depth : new Float32Array(count);
+    for (let i = 0; i < count; i++) { const p = points[i]; B[i * 3] = p.x; B[i * 3 + 1] = p.y; B[i * 3 + 2] = p.z; }
+    for (let t = 0; t < corners.length; t += 3) {
+      const a = corners[t] * 3, b = corners[t + 1] * 3, c = corners[t + 2] * 3;
+      const ux = B[b] - B[a], uy = B[b + 1] - B[a + 1], uz = B[b + 2] - B[a + 2];
+      const vx = B[c] - B[a], vy = B[c + 1] - B[a + 1], vz = B[c + 2] - B[a + 2];
+      const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+      const size = Math.sqrt(x * x + y * y + z * z);
+      s.area[corners[t]] += size; s.area[corners[t + 1]] += size; s.area[corners[t + 2]] += size;
+      N[a] += x; N[a + 1] += y; N[a + 2] += z; N[b] += x; N[b + 1] += y; N[b + 2] += z; N[c] += x; N[c + 1] += y; N[c + 2] += z;
+    }
+    for (let i = 0; i < count * 3; i += 3) {
+      const l = Math.sqrt(N[i] * N[i] + N[i + 1] * N[i + 1] + N[i + 2] * N[i + 2]) || 1;
+      for (let k = i; k < i + 3; k++) N[k] /= l;
+      // in a sharp crease the fabric is squeezed thinner, or its inside would turn out
+      const flatness = Math.min(1, l / (s.area[i / 3] || 1));
+      s.depth[i / 3] = half * flatness ** 4;
+    }
+    // the edge: after the front come two more rows of points, a bulging middle and the back
+    const mid = count * 3, low = mid + rim.points.length * 3;
+    for (let k = mid; k < low; k++) N[k] = 0;
+    for (const [i, j, p, q] of rim.pairs) { // p and q are the same points, counted along the edge
+      const a = i * 3, b = j * 3, dx = B[b] - B[a], dy = B[b + 1] - B[a + 1], dz = B[b + 2] - B[a + 2];
+      for (const [n, r] of [[a, p], [b, q]]) {
+        const o = mid + r * 3;
+        N[o] += dy * N[n + 2] - dz * N[n + 1]; N[o + 1] += dz * N[n] - dx * N[n + 2]; N[o + 2] += dx * N[n + 1] - dy * N[n];
+      }
+    }
+    rim.points.forEach((i, r) => {
+      const o = mid + r * 3, w = low + r * 3, n = i * 3, half = s.depth[i];
+      const l = Math.sqrt(N[o] * N[o] + N[o + 1] * N[o + 1] + N[o + 2] * N[o + 2]) || 1;
+      for (let k = 0; k < 3; k++) {
+        N[o + k] /= l;
+        A[o + k] = B[n + k] + N[o + k] * half * 0.7;
+        A[w + k] = B[n + k] - N[n + k] * half; N[w + k] = -N[n + k];
+      }
+    });
+    for (let i = 0; i < count; i++) for (let k = i * 3; k < i * 3 + 3; k++) {
+      A[k] = B[k] + N[k] * s.depth[i]; B[k] -= N[k] * s.depth[i]; M[k] = -N[k];
+    }
+    for (const part of [front, back]) part.position.needsUpdate = part.normal.needsUpdate = true;
   };
 
   let shownTris, shownFabrics;
@@ -114,8 +174,8 @@ export function createView(canvas) {
     shownTris = tris; shownFabrics = fabrics.map(f => f.id).join();
     const ids = new Set(fabrics.map(f => f.id));
     for (const [id, s] of shown) if (!ids.has(id)) {
-      world.remove(...s.meshes);
-      s.geometry.dispose(); s.front.dispose(); s.back.dispose();
+      world.remove(s.front.mesh, s.back.mesh);
+      for (const part of [s.front, s.back]) { part.geometry.dispose(); part.material.dispose(); }
       shown.delete(id);
     }
     const parts = new Map(fabrics.map(f => [f, { index: new Map(), corners: [] }]));
@@ -129,13 +189,23 @@ export function createView(canvas) {
     }
     for (const [f, { index, corners }] of parts) {
       const s = shown.get(f.id) || addMesh(f);
-      s.geometry.dispose();
       s.points = [...index.keys()];
-      s.positions = new THREE.BufferAttribute(new Float32Array(s.points.length * 3), 3);
-      s.positions.setUsage(THREE.DynamicDrawUsage);
-      s.geometry.setAttribute('position', s.positions);
-      s.geometry.deleteAttribute('normal');
-      s.geometry.setIndex(corners);
+      s.corners = corners;
+      // the edge is every side that belongs to one triangle only
+      const count = index.size, sides = new Set();
+      for (let t = 0; t < corners.length; t += 3) for (let k = 0; k < 3; k++) sides.add(corners[t + k] * count + corners[t + (k + 1) % 3]);
+      const order = new Map(), pairs = [];
+      const place = i => { if (!order.has(i)) order.set(i, order.size); return order.get(i); };
+      for (const side of sides) {
+        const i = Math.floor(side / count), j = side % count;
+        if (!sides.has(j * count + i)) pairs.push([i, j, place(i), place(j)]);
+      }
+      s.rim = { points: [...order.keys()], pairs };
+      const all = [...corners], flipped = [], mid = count, low = count + order.size;
+      for (const [i, j, p, q] of pairs) all.push(i, mid + p, mid + q, i, mid + q, j, mid + p, low + p, low + q, mid + p, low + q, mid + q);
+      for (let t = 0; t < corners.length; t += 3) flipped.push(corners[t], corners[t + 2], corners[t + 1]);
+      setShape(s.front, all, count + order.size * 2);
+      setShape(s.back, flipped, count);
       s.fresh = true;
     }
   };
@@ -145,20 +215,18 @@ export function createView(canvas) {
     for (const f of cloth.fabrics) {
       const s = shown.get(f.id);
       if (s.fresh || !f.asleep || !s.asleep) { // resting fabric looks the same as last time
-        s.points.forEach((p, i) => s.positions.setXYZ(i, p.x, p.y, p.z));
-        s.positions.needsUpdate = true;
-        s.geometry.computeVertexNormals();
+        shape(s, f.thickness * THICK / 2);
         s.fresh = false; s.asleep = f.asleep;
       }
       const clear = f.transparency > 0;
-      for (const m of [s.front, s.back]) {
+      for (const m of [s.front.material, s.back.material]) {
         if (m.transparent !== clear) { m.transparent = clear; m.needsUpdate = true; }
         m.depthWrite = !clear;
         m.opacity = 1 - f.transparency;
         m.roughness = 1 - f.gloss * 0.8;
         m.color.set(f.color);
       }
-      s.back.color.multiplyScalar(0.55);
+      s.back.material.color.multiplyScalar(0.55 + Math.min(0.3, f.thickness * 0.6)); // thick fabric looks like one solid thing;
     }
     // the same turning as rotate(), with y and z flipped to what three.js expects
     const cy = Math.cos(view.yaw), sy = Math.sin(view.yaw);
@@ -174,6 +242,8 @@ export function createView(canvas) {
   };
 
   view.draw = (cloth, state) => {
+    // Safari can report the size late, or change it without telling, so check every frame
+    if (canvas.clientWidth !== view.W || canvas.clientHeight !== view.H) view.resize();
     const { selected, cutLine } = state;
     drawWorld(cloth);
     ctx.clearRect(0, 0, view.W, view.H);

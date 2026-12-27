@@ -6,7 +6,7 @@ export function setupControls(canvas, view, state) {
   const fingers = new Map();
   const $ = id => document.getElementById(id);
   const { history } = state;
-  const sliders = ['elasticity', 'stiffness', 'transparency', 'gloss', 'tearing'];
+  const sliders = ['elasticity', 'stiffness', 'thickness', 'transparency', 'gloss', 'tearing'];
   let wheel;
   const select = f => { // show the settings of one fabric, or of none
     state.selected = f;
@@ -192,6 +192,7 @@ export function setupControls(canvas, view, state) {
     } catch { /* iPhones do not support this */ }
   });
 
+  $('full').hidden = !document.documentElement.requestFullscreen; // iPhones cannot do this
   document.addEventListener('fullscreenchange', () => {
     const b = $('full'), full = Boolean(document.fullscreenElement);
     b.setAttribute('aria-pressed', full);

@@ -10,7 +10,7 @@ const $ = id => document.getElementById(id);
 const canvas = $('c');
 const view = createView(canvas);
 const state = {
-  quality: 48,
+  quality: 34,
   cloth: null,    // all fabric; each piece keeps its own color and settings
   body: null,     // the mannequin, once she has loaded
   gravity: true,
@@ -20,7 +20,7 @@ const state = {
   reset() { this.cloth = emptyCloth(this.quality); },
 };
 
-try { state.quality = Number(localStorage.getItem('quality')) || 48; } catch {}
+try { state.quality = Number(localStorage.getItem('quality')) || 34; } catch {}
 state.reset();
 state.history = createHistory(
   () => pack(state.cloth),

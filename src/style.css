@@ -33,6 +33,9 @@ nav .round { min-width: 38px; min-height: 0; width: 38px; height: 38px; padding:
 select { min-height: 36px; }
 @media (orientation: portrait) { @media (max-width: 640px) { #tools, #time { gap: 4px; } header .round { min-width: 40px; width: 40px; height: 40px; } }
 
+button { touch-action: manipulation; } /* no zooming in on a double tap */
+.round[hidden] { display: none; }
+
 /* Upright phone: tools in a bar at the bottom, undo top left, the rest top right */
 @media (orientation: portrait) {
   :root { --safe: env(safe-area-inset-bottom, 0px); --above: calc(56px + var(--safe)); }
@@ -46,13 +49,13 @@ select { min-height: 36px; }
   #settings { top: max(12px, env(safe-area-inset-top)); right: 58px; left: 12px; }
   #problem { bottom: calc(var(--above) + 12px); }
   /* fabric settings: a sheet above the tools; the world shrinks so both stay in view */
-  :root { --sheet: min(248px, 45vh); }
+  :root { --sheet: min(286px, 45vh); }
   body.editing canvas { height: calc(100% - var(--above) - var(--sheet)); }
   #panel { top: auto; left: 0; width: auto; bottom: var(--above); height: var(--sheet); box-sizing: border-box; padding: 12px; border-left: 0; border-top: 1px solid var(--line);
-    display: grid; grid-template-columns: min(30vw, 136px) 1fr; grid-template-rows: repeat(6, 32px); gap: 6px 16px; align-items: center; }
+    display: grid; grid-template-columns: min(30vw, 136px) 1fr; grid-template-rows: repeat(7, 32px); gap: 6px 16px; align-items: center; }
   #panel > * { grid-column: 2; }
-  #panel #wheel { grid-column: 1; grid-row: 1 / span 4; width: min(30vw, 136px); height: min(30vw, 136px); }
-  #panel #close { grid-column: 1; grid-row: 5 / span 2; min-width: 0; min-height: 40px; }
+  #panel #wheel { grid-column: 1; grid-row: 1 / span 5; width: min(30vw, 136px); height: min(30vw, 136px); }
+  #panel #close { grid-column: 1; grid-row: 6 / span 2; min-width: 0; min-height: 40px; }
   #panel label { display: grid; grid-template-columns: 92px 1fr; gap: 8px; align-items: center; font-size: 14px; }
   #panel input[type=range] { height: 32px; min-width: 0; margin: 0; }
 }

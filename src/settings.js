@@ -3,7 +3,7 @@ export function setupSettings(state) {
   const save = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
   const theme = value => { document.documentElement.dataset.theme = value; $('theme').value = value; };
 
-  let saved = 'light';
+  let saved = 'dark';
   try { saved = localStorage.getItem('theme') || saved; } catch {}
   theme(saved);
   $('quality').value = state.quality;

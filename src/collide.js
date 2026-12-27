@@ -7,33 +7,60 @@ let next = new Int32Array(8192), mids = new Float64Array(8192 * 3);
 const room = n => { if (next.length < n) { next = new Int32Array(n * 2); mids = new Float64Array(n * 6); } };
 const hash = (x, y, z) => ((x * 73856093) ^ (y * 19349663) ^ (z * 83492791)) & (BUCKETS - 1);
 
-// Pairs of (vertex, triangle) close enough to possibly touch during this step,
-// as a list of [vertex, a, b, c, side]
-export function findContacts({ X, U, V, Z, tris, count, still }, gap, range) {
-  const size = gap * 2.5, total = tris.length / 3;
+// Triangles sorted by the grid cell their middle is in, so that looking through a cell
+// reads memory in order. cells = [x, y, z, reach] of each, order = which triangle it is.
+const starts = new Int32Array(BUCKETS + 1);
+let cells = new Float32Array(8192 * 4), order = new Int32Array(8192), keys = new Int32Array(8192);
+let widest = 0;
+function sortTriangles(X, tris, size) {
+  const total = tris.length / 3;
   room(total);
-  heads.fill(-1);
+  if (order.length < total) { cells = new Float32Array(total * 8); order = new Int32Array(total * 2); keys = new Int32Array(total * 2); }
+  starts.fill(0);
   for (let n = 0; n < total; n++) {
     const a = tris[n * 3] * 3, b = tris[n * 3 + 1] * 3, c = tris[n * 3 + 2] * 3;
     const x = mids[n * 3] = (X[a] + X[b] + X[c]) / 3;
     const y = mids[n * 3 + 1] = (X[a + 1] + X[b + 1] + X[c + 1]) / 3;
     const z = mids[n * 3 + 2] = (X[a + 2] + X[b + 2] + X[c + 2]) / 3;
-    const k = hash(Math.floor(x / size), Math.floor(y / size), Math.floor(z / size));
-    next[n] = heads[k]; heads[k] = n;
+    const k = keys[n] = hash(Math.floor(x / size), Math.floor(y / size), Math.floor(z / size));
+    starts[k + 1]++;
   }
-  const contacts = [];
-  const reach = (range + gap) ** 2, apart = gap * 5;
+  for (let k = 0; k < BUCKETS; k++) starts[k + 1] += starts[k];
+  widest = 0;
+  for (let n = total - 1; n >= 0; n--) {
+    const at = --starts[keys[n] + 1], x = mids[n * 3], y = mids[n * 3 + 1], z = mids[n * 3 + 2];
+    let far = 0; // from the middle to the farthest corner
+    for (let k = 0; k < 3; k++) {
+      const v = tris[n * 3 + k] * 3, dx = X[v] - x, dy = X[v + 1] - y, dz = X[v + 2] - z, d = dx * dx + dy * dy + dz * dz;
+      if (d > far) far = d;
+    }
+    far = Math.sqrt(far);
+    if (far > widest) widest = far;
+    order[at] = n;
+    cells[at * 4] = x; cells[at * 4 + 1] = y; cells[at * 4 + 2] = z; cells[at * 4 + 3] = far;
+  }
+  // starts[k + 1] now holds where bucket k begins
+}
+
+// Pairs of (vertex, triangle) close enough to possibly touch during this step,
+// as a list of [vertex, a, b, c, side]
+export function findContacts({ X, U, V, Z, tris, count, still }, gap, range) {
+  const size = gap * 2.6;
+  const total = tris.length / 3;
+  sortTriangles(X, tris, size);
+  const contacts = [], apart = gap * 5, far = Math.min(range + Math.min(widest, gap * 2), gap * 5);
   for (let p = 0; p < count; p++) {
     const px = X[p * 3], py = X[p * 3 + 1], pz = X[p * 3 + 2], u = U[p], v = V[p];
-    const x = Math.floor(px / size), y = Math.floor(py / size), z = Math.floor(pz / size);
-    for (let i = x - 1; i <= x + 1; i++) for (let j = y - 1; j <= y + 1; j++) for (let k = z - 1; k <= z + 1; k++) {
-      for (let n = heads[hash(i, j, k)]; n >= 0; n = next[n]) {
-        const a = tris[n * 3];
-        // cheap rejections before the exact test: neighbours on the pattern, then distance
+    const x1 = Math.floor((px + far) / size), y1 = Math.floor((py + far) / size), z1 = Math.floor((pz + far) / size);
+    for (let i = Math.floor((px - far) / size); i <= x1; i++) for (let j = Math.floor((py - far) / size); j <= y1; j++) for (let k = Math.floor((pz - far) / size); k <= z1; k++) {
+      const bucket = hash(i, j, k), end = bucket + 2 <= BUCKETS ? Math.min(total, starts[bucket + 2]) : total;
+      for (let o = starts[bucket + 1]; o < end; o++) {
+        // cheap rejections before the exact test: distance, then neighbours on the pattern
+        const dx = px - cells[o * 4], dy = py - cells[o * 4 + 1], dz = pz - cells[o * 4 + 2], reach = range + cells[o * 4 + 3];
+        if (dx * dx + dy * dy + dz * dz > reach * reach) continue;
+        const n = order[o] * 3, a = tris[n];
         if (Math.abs(u - U[a]) <= apart && Math.abs(v - V[a]) <= apart) continue;
-        const dx = px - mids[n * 3], dy = py - mids[n * 3 + 1], dz = pz - mids[n * 3 + 2];
-        if (dx * dx + dy * dy + dz * dz > reach) continue;
-        const b = tris[n * 3 + 1], c = tris[n * 3 + 2];
+        const b = tris[n + 1], c = tris[n + 2];
         if (still[p] && still[a] || Z[p] & (Z[a] | Z[b] | Z[c])) continue;
         if (Math.abs(u - U[b]) <= apart && Math.abs(v - V[b]) <= apart) continue;
         if (Math.abs(u - U[c]) <= apart && Math.abs(v - V[c]) <= apart) continue;
@@ -127,37 +154,42 @@ export function selfCollide({ X, U, V, Z, W, H, count }, gap) {
   }
 }
 
-// Threads and triangles close enough that one might poke through the other,
-// as a list of [thread start, thread end, a, b, c]
-export function findPokes({ X, U, V, Z, threads, tris, still }, gap, range) {
-  const size = gap * 2.5, total = tris.length / 3;
-  room(total);
-  heads.fill(-1);
-  for (let n = 0; n < total; n++) {
-    const a = tris[n * 3] * 3, b = tris[n * 3 + 1] * 3, c = tris[n * 3 + 2] * 3;
-    const x = mids[n * 3] = (X[a] + X[b] + X[c]) / 3;
-    const y = mids[n * 3 + 1] = (X[a + 1] + X[b + 1] + X[c + 1]) / 3;
-    const z = mids[n * 3 + 2] = (X[a + 2] + X[b + 2] + X[c + 2]) / 3;
-    const k = hash(Math.floor(x / size), Math.floor(y / size), Math.floor(z / size));
-    next[n] = heads[k]; heads[k] = n;
-  }
-  const pairs = [], reach = Math.min(size, range + gap) ** 2, apart = gap * 3;
+// Threads and triangles so close that one might poke through the other, as a list of
+// [thread start, thread end, a, b, c]. The list is reused, `pokeCount` says how long it is.
+let pokeList = new Int32Array(1 << 18);
+export let pokeCount = 0;
+export function findPokes({ X, U, V, Z, threads, tris, still }, gap) {
+  const size = gap * 1.6, total = tris.length / 3;
+  sortTriangles(X, tris, size);
+  const most = Math.min(widest, gap * 2);
+  const apart = gap * 3;
+  let count = 0;
   for (let l = 0; l < threads.length; l += 2) {
     const i = threads[l], j = threads[l + 1], p = i * 3, q = j * 3;
     const x = (X[p] + X[q]) / 2, y = (X[p + 1] + X[q + 1]) / 2, z = (X[p + 2] + X[q + 2]) / 2;
-    const cx = Math.floor(x / size), cy = Math.floor(y / size), cz = Math.floor(z / size);
-    for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gy = cy - 1; gy <= cy + 1; gy++) for (let gz = cz - 1; gz <= cz + 1; gz++) {
-      for (let n = heads[hash(gx, gy, gz)]; n >= 0; n = next[n]) {
-        const a = tris[n * 3];
-        if (Math.abs(U[i] - U[a]) <= apart && Math.abs(V[i] - V[a]) <= apart) continue; // neighbours
-        const dx = x - mids[n * 3], dy = y - mids[n * 3 + 1], dz = z - mids[n * 3 + 2];
-        if (dx * dx + dy * dy + dz * dz > reach || (still[i] && still[a])) continue;
-        if ((Z[i] | Z[j]) & (Z[a] | Z[tris[n * 3 + 1]] | Z[tris[n * 3 + 2]])) continue; // the same seam
-        pairs.push(i, j, a, tris[n * 3 + 1], tris[n * 3 + 2]);
+    const hx = X[p] - x, hy = X[p + 1] - y, hz = X[p + 2] - z;
+    const half = Math.sqrt(hx * hx + hy * hy + hz * hz) + 0.8, far = Math.min(half + most, gap * 3.5);
+    const x1 = Math.floor((x + far) / size), y1 = Math.floor((y + far) / size), z1 = Math.floor((z + far) / size);
+    const ui = U[i], vi = V[i], marks = Z[i] | Z[j], rest = still[i];
+    for (let gx = Math.floor((x - far) / size); gx <= x1; gx++) for (let gy = Math.floor((y - far) / size); gy <= y1; gy++) for (let gz = Math.floor((z - far) / size); gz <= z1; gz++) {
+      const bucket = hash(gx, gy, gz), end = bucket + 2 <= BUCKETS ? Math.min(total, starts[bucket + 2]) : total;
+      for (let o = starts[bucket + 1]; o < end; o++) {
+        const dx = x - cells[o * 4], dy = y - cells[o * 4 + 1], dz = z - cells[o * 4 + 2], reach = half + cells[o * 4 + 3];
+        if (dx * dx + dy * dy + dz * dz > reach * reach) continue;
+        const m = order[o] * 3;
+        const a = tris[m];
+        if (Math.abs(ui - U[a]) <= apart && Math.abs(vi - V[a]) <= apart) continue; // neighbours
+        if (rest && still[a]) continue;
+        const b = tris[m + 1], c = tris[m + 2];
+        if (marks & (Z[a] | Z[b] | Z[c])) continue; // the same seam
+        if (count + 5 > pokeList.length) { const more = new Int32Array(pokeList.length * 2); more.set(pokeList); pokeList = more; }
+        pokeList[count] = i; pokeList[count + 1] = j; pokeList[count + 2] = a; pokeList[count + 3] = b; pokeList[count + 4] = c;
+        count += 5;
       }
     }
   }
-  return pairs;
+  pokeCount = count;
+  return pokeList;
 }
 
 // Does thread p-q go through triangle a-b-c?

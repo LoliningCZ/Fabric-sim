@@ -1,6 +1,6 @@
 import { tidySeams, gather, seamMarks, seamPairs, holdSeams } from './seams.js';
 import { tidyJoints, wakeJoined, tiesOf, checkMet, leader, follow, loosePairs } from './joints.js';
-import { findContacts, resolveContacts, selfCollide, findPokes, pokes, unpoke } from './collide.js';
+import { findContacts, resolveContacts, selfCollide, findPokes, pokeCount, pokes, unpoke } from './collide.js';
 
 const SIZE = 240;      // fabric width in world units
 const ITERATIONS = 10; // higher = firmer but slower
@@ -226,8 +226,9 @@ const SAFE = 1;     // threads stay at least this far from her skin
 const HARD = 1.4;   // threads longer than this times what the elasticity allows are pulled short
 const BREAK = 2.2;  // and beyond this they may only get longer very slowly, so nothing locks up
 const NUDGES = 6;    // rounds of nudging layers apart before a move is stopped
+const JAM = 8;       // with this many stopped points, a finger no longer forces its way
 const PATIENCE = 6;  // how long a point may be stopped before it is let go
-function refuse(pairs, flat, body, limits, reachable, touchBody, holdJoints) {
+function refuse(gap, flat, body, limits, reachable, touchBody, holdJoints) {
   const { list, S, X, P, D, ends, len, kind, owner, movers, linksOf, linkAt, stuck } = flat;
   const cut = new Uint8Array(movers); // how often a point's move has been halved
   // the deepest place along a thread, now or at the start of the step
@@ -266,22 +267,25 @@ function refuse(pairs, flat, body, limits, reachable, touchBody, holdJoints) {
   };
   // Shorten overlong threads by moving both ends, a held one too: this is what makes a
   // finger give way. Simply refusing the move here would freeze fabric in mid-air.
+  let tight = null; // the first round finds which threads are worth looking at again
   for (let round = 0, busy = true; round < 16 && busy; round++) {
     busy = false;
     holdJoints();
-    for (let l = 0; l < len.length; l++) {
+    const some = tight, found = some ? null : (tight = []);
+    for (let e = 0, count = some ? some.length : len.length; e < count; e++) {
+      const l = some ? some[e] : e;
       if (kind[l] > 1) continue;
       const i = ends[l * 2], j = ends[l * 2 + 1], a = i * 3, b = j * 3, max = len[l] * limits[owner[l]] * HARD;
-      const now = length(X, a, b);
-      if (now <= max * 1.01) continue;
+      const dx = X[b] - X[a], dy = X[b + 1] - X[a + 1], dz = X[b + 2] - X[a + 2];
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (found && d2 > max * max * 0.6) found.push(l);
+      if (d2 <= max * max * 1.02) continue;
       const wi = list[i].pin ? 0 : 1, wj = list[j].pin ? 0 : 1; // a held point does give way
       if (!(wi + wj)) continue;
       busy = true;
-      const k = (now - max) / now / (wi + wj);
-      for (let c = 0; c < 3; c++) {
-        const d = (X[b + c] - X[a + c]) * k;
-        X[a + c] += d * wi; X[b + c] -= d * wj;
-      }
+      const now = Math.sqrt(d2), k = (now - max) / now / (wi + wj);
+      X[a] += dx * k * wi; X[a + 1] += dy * k * wi; X[a + 2] += dz * k * wi;
+      X[b] -= dx * k * wj; X[b + 1] -= dy * k * wj; X[b + 2] -= dz * k * wj;
     }
   }
   if (body) touchBody();
@@ -289,14 +293,18 @@ function refuse(pairs, flat, body, limits, reachable, touchBody, holdJoints) {
   let queue = [];
   const waiting = new Uint8Array(len.length);
   for (let l = 0; l < len.length; l++) if (kind[l] < 2) { queue.push(l); waiting[l] = 1; }
+  const moved = new Uint8Array(list.length); // in which sweep a point was last touched
+  let sweep = 0;
   const again = i => { // something moved, so check its threads again
+    moved[i] = sweep + 1;
     for (let k = linkAt[i]; k < linkAt[i + 1]; k++) {
       const m = linksOf[k];
       if (!waiting[m]) { waiting[m] = 1; queue.push(m); }
     }
   };
   const held = new Set();
-  for (let sweep = 0; ; sweep++) {
+  let pairs = null, count = 0;
+  for (; ; sweep++) {
     for (let q = 0; q < queue.length; q++) {
       const l = queue[q];
       waiting[l] = 0;
@@ -308,12 +316,18 @@ function refuse(pairs, flat, body, limits, reachable, touchBody, holdJoints) {
     queue = [];
     if (sweep === NUDGES + 10) break;
     // no thread may newly poke through another layer of fabric either
-    for (let n = 0; n < pairs.length; n += 5) {
+    if (!pairs) { pairs = findPokes(flat, gap); count = pokeCount; }
+    for (let n = 0; n < count; n += 5) {
       const p = pairs[n], q = pairs[n + 1], a = pairs[n + 2], b = pairs[n + 3], c = pairs[n + 4];
+      // after the first sweep only what has moved since the last one
+      if (sweep && moved[p] < sweep && moved[q] < sweep && moved[a] < sweep && moved[b] < sweep && moved[c] < sweep) continue;
       if (!pokes(X, p, q, a, b, c) || pokes(S, p, q, a, b, c)) continue;
       const five = [p, q, a, b, c];
       if (sweep < NUDGES) { // first try to nudge them apart
-        if (unpoke(flat, five, 0.3)) { for (const i of five) if (i < movers) again(i); } else if (!queue.length) queue.push(linkAt[p] < linkAt[p + 1] ? linksOf[linkAt[p]] : 0);
+        if (unpoke(flat, five, 0.3)) { for (const i of five) if (i < movers) again(i); } else {
+          for (const i of five) moved[i] = sweep + 1; // look at it again in the next sweep
+          if (!queue.length) queue.push(linkAt[p] < linkAt[p + 1] ? linksOf[linkAt[p]] : 0);
+        }
         continue;
       }
       // then stop them, unless that has kept them stuck for a while: slipping beats freezing
@@ -322,7 +336,12 @@ function refuse(pairs, flat, body, limits, reachable, touchBody, holdJoints) {
     }
     if (!queue.length) break;
   }
-  for (let i = 0; i < movers; i++) stuck[i] = held.has(i) ? Math.min(40, stuck[i] + 2) : Math.max(0, stuck[i] - 1);
+  const jams = new Map();
+  for (let i = 0; i < movers; i++) {
+    stuck[i] = held.has(i) ? Math.min(40, stuck[i] + 2) : Math.max(0, stuck[i] - 1);
+    if (stuck[i] > 1) jams.set(list[i].f, (jams.get(list[i].f) || 0) + 1);
+  }
+  for (const f of flat.moving) f.jammed = (jams.get(f) || 0) > JAM;
 }
 
 const GRIP = 1.2; // how well fabric holds on to her: higher slides less
@@ -356,8 +375,8 @@ export function step(cloth, state) {
     if (p.held && p.target) {
       // the tighter the fabric around it already is, the slower it goes, down to a stop
       const slow = (tight, stop, over) => Math.max(0, Math.min(1, (stop - tight) / over));
-      // (stiff fabric alone cannot stop a finger, only her body can)
-      const least = p.f.pressed ? 0 : 0.35;
+      // (stiff fabric alone cannot stop a finger, only her body or a jammed tangle can)
+      const least = p.f.pressed || p.f.jammed ? 0 : 0.35;
       const speed = maxMove * Math.max(least, Math.min(slow(p.tight || 1, STOP, 0.2), slow(p.f.tight || 1, HARD * 1.15, 0.15)));
       for (let k = 0; k < 3; k++) { // in small moves, so it cannot pass through an arm
         const dx = p.target.x - p.x, dy = p.target.y - p.y, dz = p.target.z - p.z;
@@ -417,9 +436,8 @@ export function step(cloth, state) {
   // The search is the slow part. It looks a bit further than needed, and its result is
   // reused until something may have moved further than that. Calm fabric needs few searches.
   if (!cloth.margin) {
-    cloth.margin = holding ? maxMove * 4 : Math.max(maxMove, Math.min(maxMove * 4, cloth.speed * 8));
+    cloth.margin = maxMove; // a short look ahead, looked up often, turned out fastest
     cloth.contacts = findContacts(flat, cloth.gap, Math.max(thickness, ...cloth.fabrics.map(f => f.thickness * THICK)) + cloth.margin);
-    cloth.pokes = findPokes(flat, cloth.gap, thickness + cloth.margin);
   }
   const { contacts } = cloth;
 
@@ -554,7 +572,7 @@ export function step(cloth, state) {
     X[n] -= dx * k; X[n + 1] -= dy * k; X[n + 2] -= dz * k;
   }
 
-  refuse(cloth.pokes, flat, body, limits, maxMove * 5, touchBody, holdJoints);
+  refuse(cloth.gap, flat, body, limits, maxMove * 5, touchBody, holdJoints);
 
   // how tight the fabric is around each finger, compared with what it allows
   if (holding) {

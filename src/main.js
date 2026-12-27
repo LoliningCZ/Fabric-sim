@@ -48,7 +48,7 @@ loadBody().then(body => { state.body = body; view.addBody(body); })
 
 // Fixed 60 steps per second, so 120 Hz phones don't run twice as fast
 let last = performance.now(), owed = 0;
-function loop(now) {
+function frame(now) {
   owed = Math.min(owed + now - last, 34);
   last = now;
   const start = performance.now();
@@ -63,6 +63,27 @@ function loop(now) {
   }
   if (state.cloth.softening) softenTears(state.cloth, state.body); // round off fresh tears
   view.draw(state.cloth, state);
+}
+
+// One bad frame must never stop the world. First let go of whatever is going on; if errors
+// keep coming, go back one step.
+let bad = 0;
+function loop(now) {
   requestAnimationFrame(loop);
+  try {
+    frame(now);
+    bad = Math.max(0, bad - 0.02);
+  } catch (error) {
+    console.error(error);
+    bad++;
+    try {
+      state.letGo();
+      if (bad > 3) {
+        bad = 0;
+        state.history.undo();
+        state.say('Something went wrong, so I went back one step.');
+      }
+    } catch (again) { console.error(again); }
+  }
 }
 requestAnimationFrame(loop);

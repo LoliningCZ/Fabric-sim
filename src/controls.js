@@ -40,6 +40,18 @@ export function setupControls(canvas, view, state) {
     state.cutTarget = state.cutTarget && state.cloth.fabrics.find(o => o.id === state.cutTarget.id) || null;
     $('quality').value = state.quality;
   };
+  // Let go of everything: after an error, or when a lifted finger was never reported
+  state.letGo = () => {
+    dropAll();
+    done();
+    state.paused = false;
+    history.close();
+    freshSewing();
+  };
+  addEventListener('blur', () => { if (fingers.size) state.letGo(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && fingers.size) state.letGo(); });
+  // the first finger on the screen: nothing else can still be down. Runs before the tools.
+  canvas.addEventListener('pointerdown', e => { if (e.isPrimary && fingers.size) state.letGo(); });
   const camera = () => [...fingers.values()].filter(g => g.camera);
 
   const local = e => ({ clientX: e.clientX, clientY: e.clientY - canvas.getBoundingClientRect().top });
@@ -76,7 +88,7 @@ export function setupControls(canvas, view, state) {
     const w = state.sewing;
     w.chains = w.parts.map(chainOf);
     w.links = [];
-    if (w.chains.length === 2) {
+    if (w.chains.length === 2 && w.chains.every(c => c.length > 1)) {
       const [a, b] = w.chains, far = (p, q) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
       // start with the way round that does not twist, unless it was flipped by hand
       const crossed = far(a[0], b[0]) + far(a.at(-1), b.at(-1)) > far(a[0], b.at(-1)) + far(a.at(-1), b[0]);
@@ -300,7 +312,7 @@ export function setupControls(canvas, view, state) {
   };
   state.say = say;
   const options = () => {
-    const sewing = state.tool === 'sew', w = state.sewing, ready = sewing && w?.parts.length === 2;
+    const sewing = state.tool === 'sew', w = state.sewing, ready = sewing && w?.parts.length === 2 && w.chains.every(c => c.length > 1);
     $('sewnow').hidden = $('flip').hidden = !ready;
     $('hint').hidden = !sewing || ready;
     if (sewing && !ready) $('hint').textContent = w.parts.length ? 'Now the edge to sew it to' : 'Drag along an edge, or tap a whole side';

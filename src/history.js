@@ -72,7 +72,8 @@ export function createHistory(take, restore, changed) {
       before = null;
       tell();
     },
-    run(action) { this.begin(); action(); this.end(true); },
+    close() { if (open) { open = 1; this.end(false); } }, // finish whatever was left unfinished
+    run(action) { this.begin(); try { action(); } finally { this.end(true); } },
     undo() { if (past.length && !open) { future.push(take()); restore(past.pop()); tell(); } },
     redo() { if (future.length && !open) { past.push(take()); restore(future.pop()); tell(); } },
   };

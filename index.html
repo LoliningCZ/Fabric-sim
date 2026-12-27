@@ -8,6 +8,14 @@
 <body>
   <canvas id="c"></canvas>
   <header>
+    <div id="time">
+      <button id="undo" class="round" data-name="Undo" aria-label="Undo" disabled>
+        <svg viewBox="0 0 24 24"><path d="M9 5 4 10l5 5M4 10h10.500a5.500 5.500 0 0 1 0 11H11"/></svg>
+      </button>
+      <button id="redo" class="round" data-name="Redo" aria-label="Redo" disabled>
+        <svg viewBox="0 0 24 24"><path d="M15 5l5 5-5 5M20 10H9.500a5.500 5.500 0 0 0 0 11H13"/></svg>
+      </button>
+    </div>
     <div id="tools">
       <button id="hand" class="round" data-name="Hand" aria-label="Hand" aria-pressed="true">
         <svg viewBox="0 0 24 24"><path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V11V3.5a1.5 1.5 0 0 1 3 0V11V5a1.5 1.5 0 0 1 3 0v7V8.5a1.5 1.5 0 0 1 3 0V15a7 7 0 0 1-7 7h-1c-2.5 0-4-1-5.5-3l-3-4.5a1.6 1.6 0 0 1 2.5-2z"/></svg>
@@ -25,6 +33,12 @@
       <button id="scissors" class="round" data-name="Scissors" aria-label="Scissors" aria-pressed="false">
         <svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.5 7.8 21 18M8.5 16.2 21 6"/></svg>
       </button>
+      <button id="add" class="round" data-name="Add fabric" aria-label="Add fabric">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.500"/><path d="M12 7.500v9M7.500 12h9"/></svg>
+      </button>
+      <button id="trash" class="round" data-name="Trash" aria-label="Trash" aria-pressed="false">
+        <svg viewBox="0 0 24 24"><path d="M4 6.500h16M9 6.500V4h6v2.500M6 6.500 7 21h10l1-14.500M10 10.500v6.500M14 10.500v6.500"/></svg>
+      </button>
     </div>
     <button id="gear" class="round" data-name="Settings" aria-label="Settings">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5"/><circle cx="12" cy="12" r="7.5"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3M4.6 4.6l2.1 2.1M17.3 17.3l2.1 2.1M4.6 19.4l2.1-2.1M17.3 6.7l2.1-2.1"/></svg>
@@ -33,8 +47,8 @@
   </header>
   <div id="settings" hidden>
     <label>Theme <select id="theme"><option value="light">Light</option><option value="dark">Dark</option></select></label>
-    <label>Fabric quality <select id="quality"><option value="34">Low: 1,225 vertices</option><option value="48">Medium: 2,401 vertices</option><option value="64">High: 4,225 vertices</option></select></label>
-    <small>Changing quality resets the fabric.</small>
+    <label>Fabric quality (vertices) <select id="quality"><option value="34">Low: 2,415 per fabric</option><option value="48">Medium: 4,753 per fabric</option><option value="64">High: 8,385 per fabric</option></select></label>
+    <small>Changing quality removes all fabric. Undo brings it back.</small>
   </div>
   <nav>
     <button id="clear">Clear pins</button>
@@ -53,6 +67,7 @@
     <label>Finish <input id="gloss" type="range" value="20"></label>
     <label>Tearing <input id="tearing" type="range" value="50"></label>
   </aside>
+  <p id="problem" hidden>The mannequin did not load. Check that public/mannequin.bin is there.</p>
   <div id="turn">Turn your phone sideways</div>
   <script type="module" src="/src/main.js"></script>
 </body>

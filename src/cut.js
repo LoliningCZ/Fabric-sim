@@ -4,8 +4,9 @@ import { touched } from './cloth.js';
 const CAMERA = 1100; // same as in render.js
 
 // from and to are screen positions, and every point must already be projected.
-// Parts for which hidden() is true, such as those behind the mannequin, are spared.
-export function cut(cloth, from, to, hidden = () => false) {
+// Only the fabric `only` is cut. Parts for which hidden() is true, such as those behind the mannequin, are spared.
+// With topOnly, layers that lie under another part of the same fabric are spared too.
+export function cut(cloth, from, to, hidden = () => false, only = null, topOnly = false) {
   const lx = to.x - from.x, ly = to.y - from.y, len = Math.hypot(lx, ly);
   if (len < 10) return false;
   const side = new Map(); // signed distance of each vertex from the line
@@ -33,7 +34,7 @@ export function cut(cloth, from, to, hidden = () => false) {
       if (along >= 0 && along <= 1 && !hidden(a)) {
         const wa = CAMERA + a.d, wb = CAMERA + b.d; // undo perspective
         const t = Math.max(0.15, Math.min(0.85, s * wa / (s * wa + (1 - s) * wb)));
-        hit = { a, b, t, tip: false, sides: null };
+        hit = { a, b, t, x, y, d: a.d + (b.d - a.d) * t, tip: false, sides: null, spared: false };
       }
     }
     for (const [p, q] of [[a, b], [b, a]]) {
@@ -42,8 +43,11 @@ export function cut(cloth, from, to, hidden = () => false) {
     }
     return hit;
   };
-  const plan = cloth.tris.map(tri => {
-    const hits = [0, 1, 2].map(i => crossing(tri[i], tri[(i + 1) % 3]));
+  const rows = cloth.tris.map(tri => ({ tri,
+    hits: only && tri[0].f !== only ? [] : [0, 1, 2].map(i => crossing(tri[i], tri[(i + 1) % 3])) }));
+  if (topOnly) spareCovered(rows);
+  const plan = rows.map(row => {
+    const { tri } = row, hits = row.hits.map(h => h && !h.spared ? h : null);
     const count = hits.filter(Boolean).length;
     if (count === 1) hits.find(Boolean).tip = true; // the slit ends here
     return { tri, hits, count };
@@ -94,7 +98,8 @@ export function cut(cloth, from, to, hidden = () => false) {
     return [{ u: p.u - du, v: p.v - dv }, { u: q.u + du, v: q.v + dv }];
   });
   cloth.links = cloth.links.filter(({ p, q }) => {
-    const split = found.get(p)?.get(q);
+    if (only && p.f !== only) return true;
+    const hit = found.get(p)?.get(q), split = hit && !hit.spared;
     const spans = split || stretched.some(([a, b]) =>
       turn(a, b, p) * turn(a, b, q) < 0 && turn(p, q, a) * turn(p, q, b) < 0);
     if (spans) { p.n.delete(q); q.n.delete(p); }
@@ -128,4 +133,30 @@ export function cut(cloth, from, to, hidden = () => false) {
   cloth.reach.clear();
   touched(cloth);
   return true;
+}
+
+// Mark the crossings that another layer of the same fabric covers, seen from the screen
+function spareCovered(rows) {
+  const beside = new Map(); // which crossings follow each other along the cut
+  for (const { hits } of rows) {
+    const list = hits.filter(Boolean);
+    for (const h of list) {
+      if (!beside.has(h)) beside.set(h, []);
+      for (const o of list) if (o !== h) beside.get(h).push(o);
+    }
+  }
+  const covered = h => rows.some(({ tri, hits }) => {
+    const [a, b, c] = tri;
+    if (!hits.length || a.f !== h.a.f || tri.includes(h.a) || tri.includes(h.b)) return false;
+    const ux = b.sx - a.sx, uy = b.sy - a.sy, vx = c.sx - a.sx, vy = c.sy - a.sy, wx = h.x - a.sx, wy = h.y - a.sy;
+    const det = ux * vy - uy * vx;
+    if (!det) return false;
+    const s = (wx * vy - wy * vx) / det, t = (ux * wy - uy * wx) / det;
+    if (s < 0 || t < 0 || s + t > 1) return false;
+    return a.d + (b.d - a.d) * s + (c.d - a.d) * t < h.d - 0.5;
+  });
+  for (const h of beside.keys()) h.spared = covered(h);
+  // where layers touch, a single crossing can be misjudged: go along with both its neighbours
+  const odd = [...beside].filter(([h, near]) => near.length > 1 && near.every(o => o.spared !== h.spared));
+  for (const [h] of odd) h.spared = !h.spared;
 }

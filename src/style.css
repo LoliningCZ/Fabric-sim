@@ -31,10 +31,22 @@ nav .round { min-width: 38px; min-height: 0; width: 38px; height: 38px; padding:
 #settings { position: fixed; top: 62px; right: 8px; z-index: 1; display: flex; flex-direction: column; gap: 12px; padding: 12px; background: var(--bar); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; }
 #settings label { display: flex; flex-direction: column; gap: 4px; }
 select { min-height: 36px; }
-@media (orientation: portrait) { @media (max-width: 640px) { #tools, #time { gap: 4px; } header .round { min-width: 40px; width: 40px; height: 40px; } }
+@media (max-width: 640px) { #tools, #time { gap: 4px; } header .round { min-width: 40px; width: 40px; height: 40px; } }
 
 button { touch-action: manipulation; } /* no zooming in on a double tap */
 .round[hidden] { display: none; }
+
+#options { position: fixed; z-index: 2; top: 64px; left: 50%; transform: translateX(-50%); display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; width: max-content; max-width: calc(100% - 24px); pointer-events: none; }
+.switch { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 36px; padding: 4px 14px 4px 10px; border-radius: 18px; white-space: nowrap; pointer-events: auto; }
+.switch[hidden], #note[hidden] { display: none; }
+.switch svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+.switch .top { fill: currentColor; }
+#layers[aria-pressed=true] .under { opacity: 0.35; }
+#hold[aria-pressed=true] { border-color: #6fd3b5; }
+#hint[hidden] { display: none; }
+#hint { margin: 0; padding: 7px 14px; border-radius: 18px; background: var(--bar); color: var(--ink); font-size: 14px; }
+#sewnow { background: #ff8ac2; border-color: #ff8ac2; color: #16191d; }
+#note { flex-basis: 100%; margin: 0; white-space: normal; text-align: center; font-size: 14px; color: var(--ink); }
 
 /* Upright phone: tools in a bar at the bottom, undo top left, the rest top right */
 @media (orientation: portrait) {
@@ -47,6 +59,8 @@ button { touch-action: manipulation; } /* no zooming in on a double tap */
   #time .round, header #gear { min-width: 38px; min-height: 0; width: 38px; height: 38px; padding: 8px; }
   nav { top: calc(max(12px, env(safe-area-inset-top)) + 44px); right: 12px; }
   #settings { top: max(12px, env(safe-area-inset-top)); right: 58px; left: 12px; }
+  #options { top: auto; bottom: calc(var(--above) + 10px); }
+  body.editing #options { bottom: calc(var(--above) + var(--sheet) + 10px); }
   #problem { bottom: calc(var(--above) + 12px); }
   /* fabric settings: a sheet above the tools; the world shrinks so both stay in view */
   :root { --sheet: min(286px, 45vh); }
@@ -59,3 +73,4 @@ button { touch-action: manipulation; } /* no zooming in on a double tap */
   #panel label { display: grid; grid-template-columns: 92px 1fr; gap: 8px; align-items: center; font-size: 14px; }
   #panel input[type=range] { height: 32px; min-width: 0; margin: 0; }
 }
+@media (max-width: 370px) { #tools .round { min-width: 38px; width: 38px; height: 38px; padding: 8px; } }

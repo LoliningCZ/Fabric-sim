@@ -15,8 +15,13 @@ const state = {
   body: null,     // the mannequin, once she has loaded
   gravity: true,
   tool: 'hand',
+  topOnly: true,  // scissors: spare the layers underneath
+  pinTop: true,   // pins: take only the front layer
+  loosePins: false, // merged pins move with the fabric instead of staying in the air
   paused: false,
   selected: null, // the fabric whose settings are open
+  sewing: null,    // the edges chosen with the needle: { parts, loops, flip }
+  cutTarget: null, // the only fabric the scissors cut; without one, the first they touch
   reset() { this.cloth = emptyCloth(this.quality); },
 };
 
@@ -51,6 +56,10 @@ function loop(now) {
     if (!state.paused) step(state.cloth, state);
     owed -= 1000 / 60;
     if (performance.now() - start > 12) { owed = 0; break; } // slow device: stay responsive
+  }
+  for (const j of [...state.cloth.joints, ...state.cloth.seams]) if (j.failed) {
+    j.failed = false;
+    state.say('Something is in the way. Bring the layers closer first.');
   }
   if (state.cloth.softening) softenTears(state.cloth, state.body); // round off fresh tears
   view.draw(state.cloth, state);

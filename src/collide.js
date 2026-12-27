@@ -9,7 +9,7 @@ const hash = (x, y, z) => ((x * 73856093) ^ (y * 19349663) ^ (z * 83492791)) & (
 
 // Pairs of (vertex, triangle) close enough to possibly touch during this step,
 // as a list of [vertex, a, b, c, side]
-export function findContacts({ X, U, V, tris, count, still }, gap, range) {
+export function findContacts({ X, U, V, Z, tris, count, still }, gap, range) {
   const size = gap * 2.5, total = tris.length / 3;
   room(total);
   heads.fill(-1);
@@ -34,7 +34,7 @@ export function findContacts({ X, U, V, tris, count, still }, gap, range) {
         const dx = px - mids[n * 3], dy = py - mids[n * 3 + 1], dz = pz - mids[n * 3 + 2];
         if (dx * dx + dy * dy + dz * dz > reach) continue;
         const b = tris[n * 3 + 1], c = tris[n * 3 + 2];
-        if (still[p] && still[a]) continue;
+        if (still[p] && still[a] || Z[p] & (Z[a] | Z[b] | Z[c])) continue;
         if (Math.abs(u - U[b]) <= apart && Math.abs(v - V[b]) <= apart) continue;
         if (Math.abs(u - U[c]) <= apart && Math.abs(v - V[c]) <= apart) continue;
         if (measure(X, p * 3, a * 3, b * 3, c * 3) && Math.abs(m.d) < range) contacts.push(p, a, b, c, m.d < 0 ? -1 : 1);
@@ -94,7 +94,7 @@ export function resolveContacts(contacts, { X, P, W, H }, least, floor) {
 }
 
 // Keeps vertices apart from each other. Only looks in neighbouring cells of a grid.
-export function selfCollide({ X, U, V, W, H, count }, gap) {
+export function selfCollide({ X, U, V, Z, W, H, count }, gap) {
   const least = gap * 0.9, near = gap * 2.5; // closest two separate parts may get
   let thick = least;
   for (let n = 0; n < count; n++) if (H[n] * 2 > thick) thick = H[n] * 2;
@@ -113,6 +113,7 @@ export function selfCollide({ X, U, V, W, H, count }, gap) {
         if (Math.abs(U[n] - U[o]) < near && Math.abs(V[n] - V[o]) < near) continue; // neighbours
         const min = Math.max(least, H[n] + H[o]);
         if (d2 >= min * min) continue;
+        if (Z[n] & Z[o]) continue; // sewn together
         const wq = W[o];
         if (!(wp + wq)) continue;
         const d = Math.sqrt(d2), c = (min - d) / d / (wp + wq);
@@ -128,7 +129,7 @@ export function selfCollide({ X, U, V, W, H, count }, gap) {
 
 // Threads and triangles close enough that one might poke through the other,
 // as a list of [thread start, thread end, a, b, c]
-export function findPokes({ X, U, V, threads, tris, still }, gap, range) {
+export function findPokes({ X, U, V, Z, threads, tris, still }, gap, range) {
   const size = gap * 2.5, total = tris.length / 3;
   room(total);
   heads.fill(-1);
@@ -151,6 +152,7 @@ export function findPokes({ X, U, V, threads, tris, still }, gap, range) {
         if (Math.abs(U[i] - U[a]) <= apart && Math.abs(V[i] - V[a]) <= apart) continue; // neighbours
         const dx = x - mids[n * 3], dy = y - mids[n * 3 + 1], dz = z - mids[n * 3 + 2];
         if (dx * dx + dy * dy + dz * dz > reach || (still[i] && still[a])) continue;
+        if ((Z[i] | Z[j]) & (Z[a] | Z[tris[n * 3 + 1]] | Z[tris[n * 3 + 2]])) continue; // the same seam
         pairs.push(i, j, a, tris[n * 3 + 1], tris[n * 3 + 2]);
       }
     }

@@ -1,3 +1,5 @@
+import { tidySeams, gather, seamMarks, seamPairs, holdSeams } from './seams.js';
+import { tidyJoints, wakeJoined, tiesOf, checkMet, leader, follow, loosePairs } from './joints.js';
 import { findContacts, resolveContacts, selfCollide, findPokes, pokes, unpoke } from './collide.js';
 
 const SIZE = 240;      // fabric width in world units
@@ -8,7 +10,7 @@ const APART = 1000;       // each fabric has its own area on the flat pattern
 
 // Everything made of fabric lives in one cloth, so that all pieces touch each other
 export function emptyCloth(N = 48) {
-  return { N, gap: SIZE / N, points: [], links: [], tris: [], edge: [], fabrics: [], torn: false, reach: new Map(),
+  return { N, gap: SIZE / N, points: [], links: [], tris: [], edge: [], fabrics: [], joints: [], seams: [], torn: false, reach: new Map(),
     contacts: [], margin: 0, speed: 1 };
 }
 
@@ -69,12 +71,14 @@ export function addFabric(cloth, height = 2) {
 
 // Call after anything changes the fabric: regroups it and wakes up resting pieces
 export function touched(cloth) {
+  tidyJoints(cloth);
+  tidySeams(cloth);
   cloth.groups = null;
   cloth.margin = 0;
   wake(cloth);
 }
 export function wake(cloth) {
-  for (const f of cloth.fabrics) { f.asleep = false; f.calm = 0; f.rest = null; }
+  for (const f of cloth.fabrics) { f.asleep = f.ready = false; f.calm = 0; f.rest = null; }
 }
 
 // Points, links and triangles sorted by fabric
@@ -102,6 +106,7 @@ export function removePiece(cloth, p) {
   cloth.tris = cloth.tris.filter(t => !piece.has(t[0]));
   cloth.edge = cloth.edge.filter(e => !piece.has(e[0]));
   cloth.fabrics = cloth.fabrics.filter(f => cloth.points.some(a => a.f === f));
+  for (const a of piece) a.n.clear();
   cloth.reach.clear();
   touched(cloth);
 }
@@ -116,6 +121,18 @@ export function fabricAt(cloth, p) {
   for (const a of piece) a.f = f;
   touched(cloth);
   return f;
+}
+
+// After a cut: every separate piece of f becomes a fabric of its own. The largest keeps f.
+export function splitPieces(cloth, f) {
+  const left = new Set(cloth.points.filter(p => p.f === f && p.n.size)), pieces = [];
+  while (left.size) {
+    const piece = pieceOf(left.values().next().value);
+    for (const p of piece) left.delete(p);
+    pieces.push(piece);
+  }
+  pieces.sort((a, b) => b.size - a.size);
+  for (const [p] of pieces.slice(1)) fabricAt(cloth, p);
 }
 
 const maxStretch = s => 1.02 + s.elasticity * 0.8; // 2% to 82% longer
@@ -187,6 +204,7 @@ function flatten(cloth, moving, resting) {
   const fill = linkAt.slice();
   flat.linksOf = new Int32Array(linkAt[count]);
   for (let l = 0; l < links.length; l++) if (kind[l] < 2) { flat.linksOf[fill[ends[l * 2]]++] = l; flat.linksOf[fill[ends[l * 2 + 1]]++] = l; }
+  flat.Z = seamMarks(cloth, list);
   cloth.flat = flat;
   cloth.margin = 0;
   return flat;
@@ -209,7 +227,7 @@ const HARD = 1.4;   // threads longer than this times what the elasticity allows
 const BREAK = 2.2;  // and beyond this they may only get longer very slowly, so nothing locks up
 const NUDGES = 6;    // rounds of nudging layers apart before a move is stopped
 const PATIENCE = 6;  // how long a point may be stopped before it is let go
-function refuse(pairs, flat, body, limits, reachable, touchBody) {
+function refuse(pairs, flat, body, limits, reachable, touchBody, holdJoints) {
   const { list, S, X, P, D, ends, len, kind, owner, movers, linksOf, linkAt, stuck } = flat;
   const cut = new Uint8Array(movers); // how often a point's move has been halved
   // the deepest place along a thread, now or at the start of the step
@@ -250,12 +268,13 @@ function refuse(pairs, flat, body, limits, reachable, touchBody) {
   // finger give way. Simply refusing the move here would freeze fabric in mid-air.
   for (let round = 0, busy = true; round < 16 && busy; round++) {
     busy = false;
+    holdJoints();
     for (let l = 0; l < len.length; l++) {
       if (kind[l] > 1) continue;
       const i = ends[l * 2], j = ends[l * 2 + 1], a = i * 3, b = j * 3, max = len[l] * limits[owner[l]] * HARD;
       const now = length(X, a, b);
       if (now <= max * 1.01) continue;
-      const wi = list[i].pin ? 0 : 1, wj = list[j].pin ? 0 : 1;
+      const wi = list[i].pin ? 0 : 1, wj = list[j].pin ? 0 : 1; // a held point does give way
       if (!(wi + wj)) continue;
       busy = true;
       const k = (now - max) / now / (wi + wj);
@@ -266,6 +285,7 @@ function refuse(pairs, flat, body, limits, reachable, touchBody) {
     }
   }
   if (body) touchBody();
+  holdJoints();
   let queue = [];
   const waiting = new Uint8Array(len.length);
   for (let l = 0; l < len.length; l++) if (kind[l] < 2) { queue.push(l); waiting[l] = 1; }
@@ -311,6 +331,8 @@ export function step(cloth, state) {
   const { gravity, body } = state;
   if (cloth.fabrics.every(f => f.asleep)) return;
   checkOverpull(cloth, state);
+  wakeJoined(cloth);
+  checkMet(cloth);
   const groups = groupsOf(cloth);
   const awake = cloth.fabrics.filter(f => !f.asleep);
   for (const f of awake) f.box = boxOf(groups.get(f).points);
@@ -344,8 +366,12 @@ export function step(cloth, state) {
         if (body) body.pushOut(p, skin + H[i]);
       }
     } else p.target = null;
+    const lead = p.joint && !p.held && !p.f.asleep && leader(p.joint);
+    if (lead && p !== lead) { // go along with the pin that leads
+      follow(p, lead, cloth.gap, maxMove, body, skin + H[i]);
+    }
     X[n] = P[n] = p.x; X[n + 1] = P[n + 1] = p.y; X[n + 2] = P[n + 2] = p.z;
-    W[i] = p.held || p.pin || p.f.asleep ? 0 : 1;
+    W[i] = p.held || p.pin || lead || p.f.asleep ? 0 : 1;
     if (p.held) holding = true;
     if (!W[i]) { if (!p.f.asleep) pins.push(p); continue; }
     const vx = (p.x - p.px) * 0.98, vz = (p.z - p.pz) * 0.98;
@@ -396,6 +422,22 @@ export function step(cloth, state) {
     cloth.pokes = findPokes(flat, cloth.gap, thickness + cloth.margin);
   }
   const { contacts } = cloth;
+
+  // merged pins that move with the fabric keep their layers together
+  const joined = loosePairs(cloth, maxMove * 0.7);
+  const sewn = seamPairs(cloth, maxMove * 0.8);
+  const holdJoints = () => {
+    holdSeams(sewn, X, W);
+    for (const { a: i, b: j, max } of joined) {
+      const a = i * 3, b = j * 3, w = W[i] + W[j];
+      const dx = X[b] - X[a], dy = X[b + 1] - X[a + 1], dz = X[b + 2] - X[a + 2];
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (d <= max || !w) continue;
+      const k = (d - max) / d / w;
+      if (W[i]) { X[a] += dx * k; X[a + 1] += dy * k; X[a + 2] += dz * k; }
+      if (W[j]) { X[b] -= dx * k; X[b + 1] -= dy * k; X[b + 2] -= dz * k; }
+    }
+  };
 
   // 2. pins that are further apart than the fabric reaches get drawn together
   const limits = awake.map(maxStretch);
@@ -475,6 +517,7 @@ export function step(cloth, state) {
       if (wp) { X[p] += x; X[p + 1] += y; X[p + 2] += z; }
       if (wq) { X[q] -= x; X[q + 1] -= y; X[q + 2] -= z; }
     }
+    holdJoints();
     if (!extra && round % 4 === 1) resolveContacts(contacts, flat, thickness, FLOOR);
     if (round % 3 === 2) touchThreads();
     touchBody(); // every round, so that threads feel her weight instead of slipping through
@@ -511,7 +554,7 @@ export function step(cloth, state) {
     X[n] -= dx * k; X[n + 1] -= dy * k; X[n + 2] -= dz * k;
   }
 
-  refuse(cloth.pokes, flat, body, limits, maxMove * 5, touchBody);
+  refuse(cloth.pokes, flat, body, limits, maxMove * 5, touchBody, holdJoints);
 
   // how tight the fabric is around each finger, compared with what it allows
   if (holding) {
@@ -554,6 +597,12 @@ export function step(cloth, state) {
 // A fabric that has not really moved for a second is left alone until something
 // touches it. That keeps several fabrics from slowing everything down.
 function settle(cloth, awake, groups, { list, still }) {
+  const ties = tiesOf(cloth);
+  const calm = f => { // together with every fabric it is joined to
+    const all = new Set([f]);
+    for (const a of all) for (const points of ties) if (points.some(p => p.f === a)) for (const p of points) all.add(p.f);
+    return [...all];
+  };
   for (const f of awake) {
     if (f.calm++ % 60) continue;
     const { points } = groups.get(f);
@@ -565,10 +614,16 @@ function settle(cloth, awake, groups, { list, still }) {
     f.moved = moved;
     // the longer it has been left alone, the sooner it is allowed to rest
     if (moved < 0.5 + f.calm / 150 && !points.some(p => p.held)) {
-      f.asleep = true;
-      f.box = boxOf(points);
-      for (const p of points) { p.px = p.x; p.py = p.y; p.pz = p.z; }
+      f.ready = true;
+      const all = calm(f);
+      if (all.every(o => o.ready || o.asleep)) for (const o of all) {
+        o.asleep = true; o.ready = false;
+        for (const s of cloth.seams) if (!s.met && s.a[0]?.f === o) { s.met = s.failed = true; } // came to rest too early
+        o.box = boxOf(groups.get(o).points);
+        for (const p of groups.get(o).points) { p.px = p.x; p.py = p.y; p.pz = p.z; }
+      }
     } else {
+      f.ready = false;
       f.rest = new Float32Array(points.length * 3);
       points.forEach((p, i) => { f.rest[i * 3] = p.x; f.rest[i * 3 + 1] = p.y; f.rest[i * 3 + 2] = p.z; });
     }
@@ -699,6 +754,7 @@ export function softenTears(cloth, body) {
   for (const [p] of jagged) p.smoothed++;
   cloth.softening = jagged.length > 0;
   for (const l of cloth.links) l.len = Math.hypot(l.p.u - l.q.u, l.p.v - l.q.v);
+  gather(cloth);
   if (jagged.length) cloth.flat = null; // lengths and pattern positions changed
 }
 

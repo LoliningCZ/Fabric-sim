@@ -33,6 +33,9 @@
       <button id="scissors" class="round" data-name="Scissors" aria-label="Scissors" aria-pressed="false">
         <svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.5 7.8 21 18M8.5 16.2 21 6"/></svg>
       </button>
+      <button id="sew" class="round" data-name="Needle: sew edges" aria-label="Sew" aria-pressed="false">
+        <svg viewBox="0 0 24 24"><path d="M3 21 17.500 6.500M17.500 6.500c1-2.500 2.500-3.500 3.500-3.500s0 2.500-2.500 4.500z"/><path d="M19 5.500c2.500 4 1 8-2.500 8.500s-5 3-3.500 7"/></svg>
+      </button>
       <button id="add" class="round" data-name="Add fabric" aria-label="Add fabric">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.500"/><path d="M12 7.500v9M7.500 12h9"/></svg>
       </button>
@@ -49,6 +52,26 @@
     <label>Theme <select id="theme"><option value="light">Light</option><option value="dark">Dark</option></select></label>
     <label>Fabric quality (vertices) <select id="quality"><option value="34">Low: 2,415 per fabric</option><option value="48">Medium: 4,753 per fabric</option><option value="64">High: 8,385 per fabric</option></select></label>
     <small>Changing quality removes all fabric. Undo brings it back.</small>
+  </div>
+  <div id="options">
+    <p id="hint" hidden></p>
+    <p id="note" role="status" hidden></p>
+    <button id="flip" class="switch" hidden>
+      <svg viewBox="0 0 24 24"><path d="M5 4v12M2 13l3 3 3-3M19 20V8M16 11l3-3 3 3M9 6l6 12"/></svg>
+      <span>Flip</span>
+    </button>
+    <button id="sewnow" class="switch" hidden>
+      <svg viewBox="0 0 24 24"><path d="M3 12h3M9 12h3M15 12h3M4 5v4M4 15v4M12 5v4M12 15v4M20 5v4M20 15v4"/></svg>
+      <span>Sew</span>
+    </button>
+    <button id="hold" class="switch" aria-pressed="false" hidden>
+      <svg viewBox="0 0 24 24"><circle class="top" cx="12" cy="6" r="3.500"/><path d="M12 9.500V14M3 16c3-3 6 3 9 0s6 3 9 0M3 20.500c3-3 6 3 9 0s6 3 9 0"/></svg>
+      <span>Fixed in air</span>
+    </button>
+    <button id="layers" class="switch" aria-pressed="true" hidden>
+      <svg viewBox="0 0 24 24"><path class="top" d="M12 3 21 8l-9 5-9-5z"/><path class="under" d="M3 12.500l9 5 9-5M3 17l9 5 9-5"/></svg>
+      <span>Top layer</span>
+    </button>
   </div>
   <nav>
     <button id="full" class="round" data-name="Full screen" aria-label="Full screen" aria-pressed="false">

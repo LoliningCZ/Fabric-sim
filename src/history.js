@@ -1,4 +1,6 @@
 // Undo and redo. Every action stores a compact copy of all fabric from just before it.
+import { gather } from './seams.js';
+
 const LIMIT = 40;
 const TYPES = ['thread', 'shear', 'bend', 'wide'];
 const MOTION = ['x', 'y', 'z', 'px', 'py', 'pz'];
@@ -19,6 +21,9 @@ export function pack(cloth) {
   links.forEach((l, i) => { ends[i * 2] = l.p.at; ends[i * 2 + 1] = l.q.at; types[i] = TYPES.indexOf(l.type); });
   return { N: cloth.N, torn: cloth.torn, softening: cloth.softening, flat, motion, info, ends, types,
     tris: Uint32Array.from(tris.flatMap(t => [t[0].at, t[1].at, t[2].at])),
+    joints: cloth.joints.map(j => ({ loose: j.loose, met: j.met, points: j.points.map(p => p.at) })),
+    seams: cloth.seams.map(s => ({ ...s, a: s.a.map(p => p.at), b: s.b.map(p => p.at),
+      pairs: s.pairs.map(({ p, q, r, t }) => ({ p: p.at, q: q.at, r: r.at, t })) })),
     edge: Uint32Array.from(edge.flatMap(e => [e[0].at, e[1].at])),
     fabrics: fabrics.map(f => ({ ...f })) };
 }
@@ -43,6 +48,11 @@ export function unpack(s, empty) {
   }
   for (let i = 0; i < s.tris.length; i += 3) cloth.tris.push([P[s.tris[i]], P[s.tris[i + 1]], P[s.tris[i + 2]]]);
   for (let i = 0; i < s.edge.length; i += 2) cloth.edge.push([P[s.edge[i]], P[s.edge[i + 1]]]);
+  cloth.joints = s.joints.map(j => ({ loose: j.loose, met: j.met, points: j.points.map(i => P[i]), reach: null }));
+  for (const j of cloth.joints) for (const p of j.points) p.joint = j;
+  cloth.seams = s.seams.map(o => ({ ...o, a: o.a.map(i => P[i]), b: o.b.map(i => P[i]),
+    pairs: o.pairs.map(({ p, q, r, t }) => ({ p: P[p], q: P[q], r: P[r], t })) }));
+  gather(cloth);
   return cloth;
 }
 

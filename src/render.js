@@ -241,10 +241,82 @@ export function createView(canvas) {
     renderer.render(scene, camera);
   };
 
+  // The fabric in front at a place on the screen. Points must already be projected.
+  view.fabricUnder = (cloth, x, y) => {
+    let best = null, depth = Infinity;
+    for (const [a, b, c] of cloth.tris) {
+      const ux = b.sx - a.sx, uy = b.sy - a.sy, vx = c.sx - a.sx, vy = c.sy - a.sy, wx = x - a.sx, wy = y - a.sy;
+      const det = ux * vy - uy * vx;
+      if (!det) continue;
+      const s = (wx * vy - wy * vx) / det, t = (ux * wy - uy * wx) / det;
+      if (s < 0 || t < 0 || s + t > 1) continue;
+      const d = a.d + (b.d - a.d) * s + (c.d - a.d) * t;
+      if (d < depth) { depth = d; best = a; }
+    }
+    return best && !view.hidden(best) ? best : null; // a point of that fabric
+  };
+
+  // One vertex for each layer under a place on the screen, front to back. Stops at the
+  // mannequin and at the first big gap, so the back of a skirt is not caught from the front.
+  view.layersUnder = (cloth, x, y) => {
+    const hits = [];
+    for (const tri of cloth.tris) {
+      const [a, b, c] = tri;
+      const ux = b.sx - a.sx, uy = b.sy - a.sy, vx = c.sx - a.sx, vy = c.sy - a.sy, wx = x - a.sx, wy = y - a.sy;
+      const det = ux * vy - uy * vx;
+      if (!det) continue;
+      const s = (wx * vy - wy * vx) / det, t = (ux * wy - uy * wx) / det;
+      if (s < 0 || t < 0 || s + t > 1) continue;
+      const away = p => Math.hypot(p.sx - x, p.sy - y);
+      hits.push({ d: a.d + (b.d - a.d) * s + (c.d - a.d) * t, p: tri.reduce((m, p) => away(p) < away(m) ? p : m) });
+    }
+    hits.sort((a, b) => a.d - b.d);
+    const layers = [];
+    let last = null;
+    for (const { d, p } of hits) {
+      if (last !== null && d - last > 30 || view.hidden(p)) break;
+      last = d;
+      const same = q => q.f === p.f && Math.hypot(q.u - p.u, q.v - p.v) < cloth.gap * 2.5;
+      if (!layers.some(same)) layers.push(p);
+    }
+    return layers;
+  };
+
+  const line = (points, color, width) => {
+    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = ctx.lineJoin = 'round';
+    ctx.beginPath();
+    points.forEach((p, i) => (i ? ctx.lineTo(p.sx, p.sy) : ctx.moveTo(p.sx, p.sy)));
+    ctx.stroke();
+  };
+  // The needle tool: all edges, finished seams, and the two stretches that are chosen
+  const drawSewing = (cloth, { chains, links }) => {
+    ctx.save();
+    ctx.strokeStyle = '#8fb7ea'; ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (const [a, b] of cloth.edge) { ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); }
+    ctx.stroke();
+    ctx.setLineDash([6, 6]);
+    for (const s of cloth.seams) line(s.a, '#ffffff', 2.5);
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 0.7;
+    for (const [p, q] of links) line([p, q], '#ff8ac2', 1.5);
+    ctx.globalAlpha = 1;
+    for (const chain of chains) {
+      line(chain, '#ff8ac2', 5);
+      for (const p of [chain[0], chain.at(-1)]) {
+        ctx.fillStyle = '#fff'; ctx.strokeStyle = '#ff8ac2'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(p.sx, p.sy, 9, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
+    }
+    ctx.restore();
+  };
+
   view.draw = (cloth, state) => {
     // Safari can report the size late, or change it without telling, so check every frame
     if (canvas.clientWidth !== view.W || canvas.clientHeight !== view.H) view.resize();
-    const { selected, cutLine } = state;
+    const { cutLine } = state;
+    // with the scissors, the outline shows what will be cut
+    const selected = state.tool === 'scissors' ? cutLine?.target || state.cutTarget : state.selected;
     drawWorld(cloth);
     ctx.clearRect(0, 0, view.W, view.H);
     cloth.points.forEach(view.project);
@@ -257,12 +329,33 @@ export function createView(canvas) {
       ctx.stroke();
       ctx.restore();
     }
-    ctx.fillStyle = '#f2c14e';
-    for (const p of cloth.points) if (p.pin) {
+    const dot = (p, size, color, count) => {
       ctx.globalAlpha = view.hidden(p) ? 0.3 : 1; // faint when it is behind her
-      ctx.beginPath(); ctx.arc(p.sx, p.sy, 8, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = color;
+      ctx.beginPath(); ctx.arc(p.sx, p.sy, size, 0, Math.PI * 2); ctx.fill();
+      if (!count) return;
+      ctx.fillStyle = '#16191d';
+      ctx.fillText(count, p.sx, p.sy + 1);
+    };
+    ctx.font = '700 14px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (const p of cloth.points) if (p.pin && !p.joint) dot(p, 8, '#f2c14e');
+    for (const { points, loose } of cloth.joints) { // merged pins show how many layers they hold
+      const color = loose ? '#6fd3b5' : '#f2c14e', [lead, ...others] = points;
+      for (const p of others) if (Math.hypot(p.sx - lead.sx, p.sy - lead.sy) > 14) { // still on its way
+        ctx.globalAlpha = 0.6; ctx.strokeStyle = color; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(lead.sx, lead.sy); ctx.lineTo(p.sx, p.sy); ctx.stroke();
+        dot(p, 6, color);
+      }
+      dot(lead, 11, color, points.length);
     }
     ctx.globalAlpha = 1;
+    if (state.merge) { // dragging a pin onto another one
+      const { from, to, x, y } = state.merge;
+      ctx.strokeStyle = '#f2c14e'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(from.sx, from.sy); ctx.lineTo(x, y); ctx.stroke();
+      ctx.beginPath(); ctx.arc(to.sx, to.sy, 18, 0, Math.PI * 2); ctx.stroke();
+    }
+    if (state.tool === 'sew' && state.sewing) drawSewing(cloth, state.sewing);
     if (cutLine) {
       // black on light fabric, white on dark fabric, with a thin opposite edge
       const [r, g, b] = [1, 3, 5].map(i => parseInt((cutLine.color || '#ffffff').slice(i, i + 2), 16));
